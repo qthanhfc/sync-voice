@@ -1,0 +1,112 @@
+:root {
+  color-scheme: light;
+  font-family: system-ui, sans-serif;
+  color: #162b27;
+  background: #eff5f3;
+}
+
+* { box-sizing: border-box; }
+
+body { margin: 0; }
+
+main {
+  width: min(100%, 520px);
+  margin: 0 auto;
+  padding: clamp(16px, 4vw, 28px);
+}
+
+header { padding: 4px 2px 16px; }
+
+h1 {
+  margin: 0 0 4px;
+  font-size: 27px;
+  letter-spacing: -0.04em;
+}
+
+.connection {
+  margin: 0;
+  color: #3c5a52;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.connection[data-state="ready"] { color: #14634d; }
+.connection[data-state="error"] { color: #963f2d; }
+
+section {
+  padding: 16px;
+  border: 1px solid #d3e1dd;
+  border-radius: 16px;
+  background: #fff;
+}
+
+label { font-weight: 650; }
+
+.hint {
+  margin: 5px 0 10px;
+  color: #3c5a52;
+  font-size: 14px;
+  line-height: 1.4;
+}
+
+textarea {
+  display: block;
+  width: 100%;
+  min-height: 96px;
+  padding: 10px 12px;
+  border: 1px solid #839e95;
+  border-radius: 9px;
+  color: inherit;
+  background: #f9fcfb;
+  font: inherit;
+  font-size: 17px;
+  line-height: 1.4;
+  resize: vertical;
+}
+
+button {
+  min-height: 48px;
+  border: 0;
+  border-radius: 9px;
+  font: inherit;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+#send {
+  width: 100%;
+  margin-top: 12px;
+  color: #fff;
+  background: #12614c;
+}
+
+#send:disabled {
+  color: #485e58;
+  background: #dce6e2;
+  cursor: default;
+}
+
+.reconnect {
+  margin-top: 6px;
+  padding: 0 10px;
+  color: #12614c;
+  background: #dcece6;
+}
+
+:focus-visible {
+  outline: 3px solid #0b8867;
+  outline-offset: 2px;
+}
+
+.target { margin: 10px 0 0; }
+
+.message {
+  margin: 10px 0 0;
+  line-height: 1.4;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.message[data-state="error"] { color: #963f2d; }
+.message[data-state="ready"] { color: #14634d; }
+.message:empty { margin: 0; }

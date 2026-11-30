@@ -1,0 +1,252 @@
+package receiver
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+const testAddress = "192.168.1.90:32145"
+
+var (
+	phoneToken = strings.Repeat("A", base64.RawURLEncoding.EncodedLen(sessionBytes))
+	otherToken = strings.Repeat("B", base64.RawURLEncoding.EncodedLen(sessionBytes))
+)
+
+func TestPairingExpiresAndCanBeClaimedByOnePhone(t *testing.T) {
+	var claimed int
+	server := newServer(testAddress, "Máy tính", nil, func(*Server, time.Time) { claimed++ })
+	expired := qrCode(t, server)
+	server.deadline = time.Now().Add(-time.Second)
+	assertStatus(t, pairRequest(server, expired, phoneToken), http.StatusGone)
+
+	code := qrCode(t, server)
+	assertStatus(t, pairRequest(server, expired, phoneToken), http.StatusGone)
+	response := pairRequest(server, code, phoneToken)
+	assertStatus(t, response, http.StatusOK)
+	if got := decodeJSON[sessionInfo](t, response); got != (sessionInfo{"Máy tính", "Điện thoại (1)", 1}) {
+		t.Fatalf("session = %+v", got)
+	}
+	assertStatus(t, pairRequest(server, code, phoneToken), http.StatusOK)
+	assertStatus(t, pairRequest(server, code, otherToken), http.StatusGone)
+	assertStatus(t, request(server, "GET", "/api/session", otherToken, ""), http.StatusUnauthorized)
+	if claimed != 1 {
+		t.Fatalf("paired callback ran %d times", claimed)
+	}
+	server.Close()
+	assertStatus(t, request(server, "GET", "/api/session", phoneToken, ""), http.StatusUnauthorized)
+	assertStatus(t, request(server, "POST", "/api/send", phoneToken, `{"sequence":1,"text":"Xin chào"}`), http.StatusUnauthorized)
+}
+
+func TestPhonesStayPairedAndKeepIndependentReceipts(t *testing.T) {
+	var typing atomic.Int32
+	var receivedMu sync.Mutex
+	var received []string
+	server := newServer(testAddress, "PC", func(text string) Delivery {
+		if typing.Add(1) > 1 {
+			t.Error("two phones delivered text concurrently")
+		}
+		defer typing.Add(-1)
+		time.Sleep(2 * time.Millisecond)
+		receivedMu.Lock()
+		received = append(received, text)
+		receivedMu.Unlock()
+		return Sent
+	}, nil)
+
+	first := pairRequest(server, qrCode(t, server), phoneToken, "Mozilla/5.0 (iPhone)")
+	assertStatus(t, first, http.StatusOK)
+	savedQR := qrCode(t, server)
+	server.CancelPairing()
+	assertStatus(t, pairRequest(server, savedQR, otherToken), http.StatusGone)
+	assertStatus(t, request(server, "GET", "/api/session", phoneToken, ""), http.StatusOK)
+
+	second := pairRequest(server, qrCode(t, server), otherToken, "Mozilla/5.0 (Linux; Android 10)")
+	assertStatus(t, second, http.StatusOK)
+	if got := decodeJSON[sessionInfo](t, first); got != (sessionInfo{"PC", "iPhone (1)", 1}) {
+		t.Fatalf("iPhone session = %+v", got)
+	}
+	if got := decodeJSON[sessionInfo](t, second); got != (sessionInfo{"PC", "Android (2)", 1}) {
+		t.Fatalf("Android session = %+v", got)
+	}
+	devices := server.Devices()
+	if !slices.Equal(devices, []Device{{1, "iPhone (1)"}, {2, "Android (2)"}}) {
+		t.Fatalf("devices = %+v", devices)
+	}
+
+	const iosText = `{"sequence":1,"text":"Câu từ iPhone"}`
+	const androidText = `{"sequence":1,"text":"Câu từ Android"}`
+	var group sync.WaitGroup
+	var iosReceipt, androidReceipt *httptest.ResponseRecorder
+	group.Go(func() { iosReceipt = request(server, "POST", "/api/send", phoneToken, iosText) })
+	group.Go(func() { androidReceipt = request(server, "POST", "/api/send", otherToken, androidText) })
+	group.Wait()
+	for _, response := range []*httptest.ResponseRecorder{iosReceipt, androidReceipt} {
+		assertStatus(t, response, http.StatusOK)
+		if got := decodeJSON[sendInfo](t, response); got != (sendInfo{Sent, 2}) {
+			t.Fatalf("receipt = %+v", got)
+		}
+	}
+	assertStatus(t, request(server, "POST", "/api/send", phoneToken, iosText), http.StatusOK)
+	assertStatus(t, request(server, "POST", "/api/send", otherToken, androidText), http.StatusOK)
+	slices.Sort(received)
+	if !slices.Equal(received, []string{"Câu từ Android", "Câu từ iPhone"}) {
+		t.Fatalf("received %q", received)
+	}
+
+	server.Disconnect(devices[0].ID)
+	assertStatus(t, request(server, "GET", "/api/session", phoneToken, ""), http.StatusUnauthorized)
+	assertStatus(t, request(server, "POST", "/api/send", phoneToken, iosText), http.StatusUnauthorized)
+	assertStatus(t, request(server, "POST", "/api/send", otherToken, `{"sequence":2,"text":"Android vẫn gửi được"}`), http.StatusOK)
+	if got := server.Devices(); !slices.Equal(got, devices[1:]) {
+		t.Fatalf("remaining devices = %+v", got)
+	}
+	server.Close()
+	assertStatus(t, request(server, "GET", "/api/session", otherToken, ""), http.StatusUnauthorized)
+}
+
+func TestConcurrentRetriesInsertUnicodeOnce(t *testing.T) {
+	var delivered []string
+	server := newServer(testAddress, "PC", func(text string) Delivery {
+		delivered = append(delivered, text)
+		return Sent
+	}, nil)
+	assertStatus(t, pairRequest(server, qrCode(t, server), phoneToken), http.StatusOK)
+	const body = `{"sequence":1,"text":" Tôi hẹn Hà\r\nlúc 8 giờ ở Đà Nẵng. 🌱 "}`
+
+	var group sync.WaitGroup
+	var responses [8]*httptest.ResponseRecorder
+	for i := range responses {
+		group.Go(func() {
+			responses[i] = request(server, "POST", "/api/send", phoneToken, body)
+		})
+	}
+	group.Wait()
+	for _, response := range responses {
+		assertStatus(t, response, http.StatusOK)
+		if got := decodeJSON[sendInfo](t, response); got != (sendInfo{Sent, 2}) {
+			t.Fatalf("receipt = %+v", got)
+		}
+	}
+	const sentence = " Tôi hẹn Hà lúc 8 giờ ở Đà Nẵng. 🌱 "
+	if len(delivered) != 1 || delivered[0] != sentence {
+		t.Fatalf("delivered %q, want one %q", delivered, sentence)
+	}
+
+	assertStatus(t, request(server, "POST", "/api/send", phoneToken, `{"sequence":1,"text":"Khác"}`), http.StatusConflict)
+	assertStatus(t, request(server, "POST", "/api/send", phoneToken, `{"sequence":3,"text":"Đến sớm"}`), http.StatusConflict)
+	assertStatus(t, request(server, "POST", "/api/send", phoneToken, `{"sequence":2,"text":"Tiếp theo"}`), http.StatusOK)
+	assertStatus(t, request(server, "POST", "/api/send", phoneToken, body), http.StatusConflict)
+	if len(delivered) != 2 || delivered[1] != "Tiếp theo" {
+		t.Fatalf("delivered %q after second request", delivered)
+	}
+}
+
+func TestDeliveryFailuresAreRemembered(t *testing.T) {
+	for _, delivery := range []Delivery{NoFocus, Blocked, Uncertain} {
+		t.Run(string(delivery), func(t *testing.T) {
+			calls := 0
+			server := newServer(testAddress, "PC", func(string) Delivery {
+				calls++
+				return delivery
+			}, nil)
+			assertStatus(t, pairRequest(server, qrCode(t, server), phoneToken), http.StatusOK)
+			for range 2 {
+				response := request(server, "POST", "/api/send", phoneToken, `{"sequence":1,"text":"Thử"}`)
+				assertStatus(t, response, http.StatusOK)
+				if got := decodeJSON[sendInfo](t, response); got != (sendInfo{delivery, 2}) {
+					t.Fatalf("receipt = %+v", got)
+				}
+			}
+			if calls != 1 {
+				t.Fatalf("delivery attempted %d times", calls)
+			}
+		})
+	}
+}
+
+func TestSendRequiresSessionAndPlainTextFromSameOrigin(t *testing.T) {
+	server := newServer(testAddress, "PC", func(string) Delivery {
+		t.Error("rejected request attempted delivery")
+		return Uncertain
+	}, nil)
+	assertStatus(t, pairRequest(server, qrCode(t, server), phoneToken), http.StatusOK)
+	const body = `{"sequence":1,"text":"Xin chào"}`
+	assertStatus(t, request(server, "POST", "/api/send", "", body), http.StatusUnauthorized)
+
+	for _, text := range []string{"\r\n\t", "hello\u0000", "hello\u001b", strings.Repeat("🌱", 1001)} {
+		payload, err := json.Marshal(map[string]any{"sequence": 1, "text": text})
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertStatus(t, request(server, "POST", "/api/send", phoneToken, string(payload)), http.StatusBadRequest)
+	}
+
+	crossOrigin := httptest.NewRequest("POST", "http://"+testAddress+"/api/send", strings.NewReader(body))
+	crossOrigin.Header.Set("Origin", "https://another.example")
+	crossOrigin.Header.Set("Content-Type", "application/json")
+	crossOrigin.Header.Set("Authorization", "Bearer "+phoneToken)
+	r := httptest.NewRecorder()
+	server.ServeHTTP(r, crossOrigin)
+	assertStatus(t, r, http.StatusForbidden)
+
+	misdirected := httptest.NewRequest("GET", "http://another.example/", nil)
+	r = httptest.NewRecorder()
+	server.ServeHTTP(r, misdirected)
+	assertStatus(t, r, http.StatusMisdirectedRequest)
+}
+
+func qrCode(t *testing.T, server *Server) string {
+	t.Helper()
+	address, expires := server.NewPairing()
+	link, err := url.Parse(address)
+	if err != nil || link.Host != testAddress || len(link.Fragment) != 22 || !expires.After(time.Now()) {
+		t.Fatal("invalid pairing URL or expiry")
+	}
+	return link.Fragment
+}
+
+func pairRequest(server *Server, code, token string, userAgent ...string) *httptest.ResponseRecorder {
+	return request(server, "POST", "/api/pair", "", `{"code":"`+code+`","token":"`+token+`"}`, userAgent...)
+}
+
+func request(server *Server, method, path, token, body string, userAgent ...string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, "http://"+testAddress+path, strings.NewReader(body))
+	if len(userAgent) > 0 {
+		r.Header.Set("User-Agent", userAgent[0])
+	}
+	if token != "" {
+		r.Header.Set("Authorization", "Bearer "+token)
+	}
+	if body != "" {
+		r.Header.Set("Origin", "http://"+testAddress)
+		r.Header.Set("Content-Type", "application/json")
+	}
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, r)
+	return response
+}
+
+func assertStatus(t *testing.T, response *httptest.ResponseRecorder, want int) {
+	t.Helper()
+	if response.Code != want {
+		t.Fatalf("HTTP %d, want %d (%s)", response.Code, want, response.Body)
+	}
+}
+
+func decodeJSON[T any](t *testing.T, response *httptest.ResponseRecorder) T {
+	t.Helper()
+	var result T
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	return result
+}

@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#eff5f3">
+  <title>SyncVoice</title>
+  <link rel="stylesheet" href="/phone.css">
+  <script src="/phone.js" defer></script>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>SyncVoice</h1>
+      <p class="connection" id="connection" role="status">Đang kết nối…</p>
+      <button class="reconnect" id="reconnect" type="button" hidden>Thử kết nối lại</button>
+    </header>
+    <section aria-label="Gửi chữ tới máy tính">
+      <label for="draft">Nội dung</label>
+      <p class="hint" id="dictation-help">Chạm ô bên dưới, rồi bật micro trên bàn phím để đọc.</p>
+      <textarea id="draft" rows="4" maxlength="2000" aria-describedby="dictation-help"></textarea>
+      <button id="send" type="button" disabled>Gửi</button>
+      <p class="hint target">Đặt con trỏ vào ô bạn muốn nhập trên máy tính trước khi gửi.</p>
+      <p class="message" id="message" role="status"></p>
+    </section>
+    <noscript>Hãy bật JavaScript để ghép đôi và gửi chữ.</noscript>
+  </main>
+</body>
+</html>

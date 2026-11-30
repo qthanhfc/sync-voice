@@ -1,0 +1,60 @@
+name: Build
+
+on:
+  pull_request:
+  push:
+    branches: ['main']
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      CGO_ENABLED: '0'
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version: '1.27.4'
+      - run: go test ./...
+      - run: go vet ./...
+      - run: pwsh -File scripts/build.ps1
+        if: runner.os == 'Windows'
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: test
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version: '1.27.4'
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $targets = 'windows-x64', 'macos-x64', 'macos-arm64', 'linux-x64', 'linux-arm64'
+          $assets = foreach ($target in $targets) {
+            ./scripts/build.ps1 -Version $env:GITHUB_REF_NAME -Target $target | Out-Host
+            $archive = "dist/SyncVoice-$env:GITHUB_REF_NAME-$target.zip"
+            $archive
+            "$archive.sha256"
+          }
+          $notes = "docs/releases/$env:GITHUB_REF_NAME.md"
+          $noteOptions = @('--generate-notes')
+          if (Test-Path -LiteralPath $notes) {
+            $noteOptions = @('--notes-file', $notes)
+          }
+          gh release create $env:GITHUB_REF_NAME @assets --verify-tag @noteOptions

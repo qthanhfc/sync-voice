@@ -1,0 +1,4 @@
+/.build/
+/dist/
+/syncvoice
+/cmd/syncvoice/*.syso

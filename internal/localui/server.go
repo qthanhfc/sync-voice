@@ -1,0 +1,328 @@
+package localui
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"embed"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"net"
+	"net/http"
+	"net/netip"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/skip2/go-qrcode"
+
+	"syncvoice/internal/localnet"
+	"syncvoice/internal/receiver"
+)
+
+type Keyboard struct {
+	Type   func(string) receiver.Delivery
+	Status func() KeyboardStatus
+	Enable func()
+}
+
+type KeyboardStatus struct {
+	Message string `json:"message"`
+	Ready   bool   `json:"ready"`
+}
+
+type controller struct {
+	address  string
+	name     string
+	token    string
+	keyboard Keyboard
+	discover func() ([]localnet.Candidate, error)
+	stop     context.CancelFunc
+
+	mu       sync.Mutex
+	networks []localnet.Candidate
+	selected netip.Addr
+	phone    *receiver.Server
+	qr       string
+	expires  time.Time
+}
+
+//go:embed web
+var assets embed.FS
+
+func Run(ctx context.Context, name string, keyboard Keyboard, openBrowser func(string) error) error {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
+
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	desk := &controller{
+		address: listener.Addr().String(), name: name, token: rand.Text(),
+		keyboard: keyboard, discover: localnet.Candidates, stop: stop,
+	}
+	defer desk.close()
+	// A missing network at startup can be fixed from the control page.
+	_ = desk.newPairing("")
+
+	server := &http.Server{
+		Handler: desk.routes(), ReadHeaderTimeout: 3 * time.Second,
+		ReadTimeout: 6 * time.Second, WriteTimeout: 10 * time.Second,
+		IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8 << 10,
+	}
+	done := make(chan error, 1)
+	go func() { done <- server.Serve(listener) }()
+
+	address := "http://" + desk.address + "/#" + desk.token
+	fmt.Println("Mở bảng điều khiển SyncVoice trong trình duyệt trên máy này")
+	fmt.Println(address)
+	if err := openBrowser(address); err != nil {
+		fmt.Println("Sao chép địa chỉ trên để mở bảng điều khiển.")
+	}
+
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		shutdown, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := server.Shutdown(shutdown); err != nil {
+			server.Close()
+			return err
+		}
+		return nil
+	}
+}
+
+func (c *controller) routes() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /{$}", asset("index.html", "text/html; charset=utf-8"))
+	mux.HandleFunc("GET /desktop.js", asset("desktop.js", "text/javascript; charset=utf-8"))
+	mux.HandleFunc("GET /desktop.css", asset("desktop.css", "text/css; charset=utf-8"))
+	mux.HandleFunc("GET /api/state", c.authorize(c.state))
+	mux.HandleFunc("POST /api/pair", c.authorize(c.pair))
+	mux.HandleFunc("POST /api/disconnect", c.authorize(c.disconnect))
+	mux.HandleFunc("POST /api/enable", c.authorize(c.enable))
+	mux.HandleFunc("POST /api/quit", c.authorize(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+		c.stop()
+	}))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Referrer-Policy", "same-origin")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+		if r.Host != c.address {
+			http.Error(w, "Unexpected host", http.StatusMisdirectedRequest)
+			return
+		}
+		if origin := r.Header.Get("Origin"); origin != "" && origin != "http://"+c.address {
+			http.Error(w, "Unexpected origin", http.StatusForbidden)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
+}
+
+func (c *controller) authorize(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if subtle.ConstantTimeCompare([]byte(c.token), []byte(token)) != 1 {
+			http.Error(w, "Unauthorized", http.StatusUnauthorized)
+			return
+		}
+		next(w, r)
+	}
+}
+
+type networkOption struct {
+	IP    string `json:"ip"`
+	Label string `json:"label"`
+}
+
+type desktopState struct {
+	Networks  []networkOption   `json:"networks"`
+	Selected  string            `json:"selected"`
+	Devices   []receiver.Device `json:"devices"`
+	QR        string            `json:"qr"`
+	Keyboard  KeyboardStatus    `json:"keyboard"`
+	CanEnable bool              `json:"canEnable"`
+}
+
+func (c *controller) state(w http.ResponseWriter, _ *http.Request) {
+	result := desktopState{Keyboard: c.keyboard.Status(), CanEnable: c.keyboard.Enable != nil}
+	c.mu.Lock()
+	for _, nic := range c.networks {
+		ip := nic.IP.String()
+		result.Networks = append(result.Networks, networkOption{IP: ip, Label: nic.Name + " · " + ip})
+	}
+	if c.phone != nil {
+		result.Devices = c.phone.Devices()
+		result.Selected = c.selected.String()
+	}
+	if time.Now().Before(c.expires) {
+		result.QR = c.qr
+	}
+	c.mu.Unlock()
+	reply(w, http.StatusOK, result)
+}
+
+func (c *controller) pair(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		IP string `json:"ip"`
+	}
+	if !decode(w, r, &input) {
+		return
+	}
+	if err := c.newPairing(input.IP); err != nil {
+		reply(w, http.StatusConflict, map[string]string{"error": err.Error()})
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (c *controller) newPairing(requested string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.phone != nil && c.phone.HasDevices() {
+		if requested != "" && requested != c.selected.String() {
+			return errors.New("Ngắt các điện thoại đang ghép đôi trước khi đổi mạng.")
+		}
+		return c.issueQR()
+	}
+
+	networks, err := c.discover()
+	if err != nil || len(networks) == 0 {
+		c.networks = nil
+		return errors.New("Hãy kết nối máy tính vào mạng nội bộ rồi tạo mã mới.")
+	}
+	c.networks = networks
+	selected := networks[0].IP
+	if requested == "" && c.selected.IsValid() {
+		for _, candidate := range networks {
+			if candidate.IP == c.selected {
+				selected = c.selected
+				break
+			}
+		}
+	} else if requested != "" {
+		index := slices.IndexFunc(networks, func(candidate localnet.Candidate) bool {
+			return candidate.IP.String() == requested
+		})
+		if index < 0 {
+			return errors.New("Địa chỉ mạng đã đổi. Hãy chọn lại mạng.")
+		}
+		selected = networks[index].IP
+	}
+
+	if c.phone != nil && c.selected != selected {
+		c.phone.CancelPairing()
+		if c.phone.HasDevices() {
+			return errors.New("Một điện thoại vừa ghép đôi. Ngắt máy đó trước khi đổi mạng.")
+		}
+		c.phone.Close()
+		c.phone, c.qr, c.expires = nil, "", time.Time{}
+	}
+	if c.phone == nil {
+		phone, err := receiver.Listen(selected, c.name, c.keyboard.Type, c.paired)
+		if err != nil {
+			return errors.New("Không mở được kết nối LAN. Hãy chọn lại mạng.")
+		}
+		c.phone, c.selected = phone, selected
+	}
+	return c.issueQR()
+}
+
+func (c *controller) issueQR() error {
+	address, expires := c.phone.NewPairing()
+	image, err := qrcode.Encode(address, qrcode.Medium, 240)
+	if address == "" || err != nil {
+		c.phone.CancelPairing()
+		c.qr, c.expires = "", time.Time{}
+		return errors.New("Không tạo được mã QR. Hãy thử lại.")
+	}
+	c.qr = "data:image/png;base64," + base64.StdEncoding.EncodeToString(image)
+	c.expires = expires
+	return nil
+}
+
+func (c *controller) paired(phone *receiver.Server, expires time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.phone == phone && c.expires.Equal(expires) {
+		c.qr, c.expires = "", time.Time{}
+	}
+}
+
+func (c *controller) disconnect(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		ID uint64 `json:"id"`
+	}
+	if !decode(w, r, &input) {
+		return
+	}
+	c.mu.Lock()
+	if c.phone != nil {
+		c.phone.Disconnect(input.ID)
+	}
+	c.mu.Unlock()
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (c *controller) enable(w http.ResponseWriter, r *http.Request) {
+	if c.keyboard.Enable == nil {
+		http.NotFound(w, r)
+		return
+	}
+	c.keyboard.Enable()
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (c *controller) close() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.phone != nil {
+		c.phone.Close()
+		c.phone = nil
+	}
+}
+
+func decode(w http.ResponseWriter, r *http.Request, target any) bool {
+	mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if mediaType != "application/json" {
+		http.Error(w, "Unsupported media type", http.StatusUnsupportedMediaType)
+		return false
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(target) != nil || decoder.Decode(new(any)) != io.EOF {
+		http.Error(w, "Invalid request", http.StatusBadRequest)
+		return false
+	}
+	return true
+}
+
+func reply(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(value)
+}
+
+func asset(name, contentType string) http.HandlerFunc {
+	data, err := assets.ReadFile("web/" + name)
+	if err != nil {
+		panic(err)
+	}
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", contentType)
+		w.Write(data)
+	}
+}
