@@ -54,6 +54,8 @@ try {
 
     $notices = "$buildDir/THIRD-PARTY-NOTICES.txt"
     $goRoot = & $Go env GOROOT
+    # Include licenses from modules used only on other targets, even on a fresh checkout.
+    & $Go mod download all
     $modules = & $Go list -m -f '{{if not .Main}}{{.Path}}|{{.Dir}}{{end}}' all
     $sources = @("Go toolchain|$goRoot") + @($modules | Where-Object { $_ })
     $content = foreach ($source in $sources) {
