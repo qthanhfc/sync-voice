@@ -8,7 +8,7 @@
 
 [Tải bản dựng sẵn](https://github.com/qthanhfc/sync-voice/releases/latest) · [Clone repo và chạy từ mã nguồn](#chạy-từ-mã-nguồn)
 
-Bản mới: [v0.8.0](https://github.com/qthanhfc/sync-voice/releases/tag/v0.8.0). Xem [ghi chú phát hành](docs/releases/v0.8.0.md), gồm giới hạn đã kiểm thử của sửa/hoàn tác tự động trong Codex.
+Bản mới: [v0.8.1](https://github.com/qthanhfc/sync-voice/releases/tag/v0.8.1). Xem [ghi chú phát hành](docs/releases/v0.8.1.md), gồm giới hạn đã kiểm thử của sửa/hoàn tác tự động trong Codex.
 
 ## Nền tảng máy tính
 

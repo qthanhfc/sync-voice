@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
-	"strings"
 	"syscall"
 	"testing"
 	"unsafe"
@@ -81,17 +80,13 @@ func checkShortcut(t *testing.T, shortcut, executable, arguments string) {
 	if err := checkShortcutHRESULT("IShellLinkW.GetPath", hr); err != nil {
 		t.Fatal(err)
 	}
-	if got := windows.UTF16ToString(buffer[:]); !strings.EqualFold(got, executable) {
-		t.Fatalf("shortcut target = %q, want %q", got, executable)
-	}
+	checkSameShortcutPath(t, "target", windows.UTF16ToString(buffer[:]), executable)
 	hr, _, _ = syscall.SyscallN(link.vtbl.getWorkingDirectory, uintptr(unsafe.Pointer(link)),
 		uintptr(unsafe.Pointer(&buffer[0])), uintptr(len(buffer)))
 	if err := checkShortcutHRESULT("IShellLinkW.GetWorkingDirectory", hr); err != nil {
 		t.Fatal(err)
 	}
-	if got := windows.UTF16ToString(buffer[:]); !strings.EqualFold(got, filepath.Dir(executable)) {
-		t.Fatalf("shortcut working directory = %q, want %q", got, filepath.Dir(executable))
-	}
+	checkSameShortcutPath(t, "working directory", windows.UTF16ToString(buffer[:]), filepath.Dir(executable))
 	hr, _, _ = syscall.SyscallN(link.vtbl.getArguments, uintptr(unsafe.Pointer(link)),
 		uintptr(unsafe.Pointer(&buffer[0])), uintptr(len(buffer)))
 	if err := checkShortcutHRESULT("IShellLinkW.GetArguments", hr); err != nil {
@@ -99,6 +94,22 @@ func checkShortcut(t *testing.T, shortcut, executable, arguments string) {
 	}
 	if got := windows.UTF16ToString(buffer[:]); got != arguments {
 		t.Fatalf("shortcut arguments = %q, want %q", got, arguments)
+	}
+}
+
+func checkSameShortcutPath(t *testing.T, field, got, want string) {
+	t.Helper()
+	actual, err := os.Stat(got)
+	if err != nil {
+		t.Fatalf("shortcut %s %q: %v", field, got, err)
+	}
+	expected, err := os.Stat(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Shell links expand Windows 8.3 names, including the runner's temp path.
+	if !os.SameFile(actual, expected) {
+		t.Fatalf("shortcut %s = %q, want the same filesystem entry as %q", field, got, want)
 	}
 }
 

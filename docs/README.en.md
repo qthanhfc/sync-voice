@@ -1,6 +1,6 @@
 # SyncVoice
 
-Latest update: [v0.8.0](https://github.com/qthanhfc/sync-voice/releases/tag/v0.8.0). Read the [release notes](releases/v0.8.0.md), including the observed limitation of automatic updates/undo in Codex.
+Latest update: [v0.8.1](https://github.com/qthanhfc/sync-voice/releases/tag/v0.8.1). Read the [release notes](releases/v0.8.1.md), including the observed limitation of automatic updates/undo in Codex.
 
 [Tiếng Việt](../README.md) · **English**
 
