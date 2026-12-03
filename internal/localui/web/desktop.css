@@ -15,13 +15,15 @@ main {
   padding: clamp(16px, 4vw, 32px);
 }
 
-header, .network-row, li {
+header, .network-row, li, .actions {
   display: flex;
   align-items: center;
   gap: 12px;
 }
 
 header, li { justify-content: space-between; }
+.actions { flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.output-row { margin-top: 12px; }
 
 h1 {
   margin: 0;
@@ -46,14 +48,14 @@ p { margin: 9px 0; line-height: 1.45; }
 
 label { font-size: 14px; font-weight: 650; }
 
-select, button {
+select, input, button {
   min-height: 40px;
   border-radius: 8px;
   padding: 6px 10px;
   font: inherit;
 }
 
-select {
+select, input {
   flex: 1;
   min-width: 0;
   border: 1px solid #839e95;
@@ -80,6 +82,20 @@ button:disabled { opacity: 0.55; cursor: default; }
 }
 
 ul { margin: 0; padding: 0; list-style: none; }
-li { padding: 6px 0; }
+li { padding: 6px 0; flex-wrap: wrap; }
+li span { overflow-wrap: anywhere; }
+
+dialog {
+  width: min(calc(100% - 32px), 410px);
+  padding: 18px;
+  border: 1px solid #d3e1dd;
+  border-radius: 14px;
+  color: inherit;
+}
+
+dialog::backdrop { background: rgb(22 43 39 / 35%); }
+dialog input { display: block; width: 100%; margin: 6px 0 12px; }
+#rename-error { color: #963f2d; }
+#rename-error:empty { display: none; }
 
 :focus-visible { outline: 3px solid #0b8867; outline-offset: 2px; }

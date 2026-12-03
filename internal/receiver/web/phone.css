@@ -17,6 +17,13 @@ main {
 
 header { padding: 4px 2px 16px; }
 
+.title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
 h1 {
   margin: 0 0 4px;
   font-size: 27px;
@@ -93,6 +100,13 @@ button {
   background: #dcece6;
 }
 
+.language {
+  min-height: 40px;
+  padding: 0 10px;
+  color: #12614c;
+  background: #dcece6;
+}
+
 :focus-visible {
   outline: 3px solid #0b8867;
   outline-offset: 2px;
@@ -110,3 +124,123 @@ button {
 .message[data-state="error"] { color: #963f2d; }
 .message[data-state="ready"] { color: #14634d; }
 .message:empty { margin: 0; }
+
+.share-setup {
+  margin-top: 12px;
+  padding: 12px 16px;
+  border: 1px solid #d3e1dd;
+  border-radius: 12px;
+  background: #fff;
+}
+
+.share-setup summary {
+  cursor: pointer;
+  font-weight: 650;
+}
+
+.share-settings {
+  margin-top: 12px;
+  font-size: 14px;
+}
+
+.share-copy {
+  display: flex;
+  gap: 6px;
+  margin: 5px 0 10px;
+}
+
+.share-copy input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid #839e95;
+  border-radius: 8px;
+  color: inherit;
+  background: #f9fcfb;
+  font: inherit;
+  font-size: 16px;
+}
+
+.share-copy button {
+  min-height: 44px;
+  padding: 0 8px;
+  color: #12614c;
+  background: #dcece6;
+  white-space: nowrap;
+}
+
+.shortcut-guide {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid #d3e1dd;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.shortcut-guide h2 {
+  margin: 0 0 10px;
+  font-size: 16px;
+}
+
+.shortcut-guide ol {
+  margin: 0;
+  padding-left: 22px;
+}
+
+.shortcut-guide li + li { margin-top: 10px; }
+.shortcut-guide .hint { margin: 12px 0 0; }
+
+.vocabulary-review {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid #b6d8ca;
+  border-radius: 9px;
+  background: #f0f8f4;
+}
+
+.vocabulary-preview {
+  max-height: 180px;
+  margin: 0;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  font-size: 16px;
+  line-height: 1.4;
+}
+
+#vocabulary-entries { font-size: 15px; }
+.vocabulary-settings .hint { margin-top: 10px; }
+
+.cleanup-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  margin-top: 8px;
+  cursor: pointer;
+}
+
+.cleanup-option input {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: #12614c;
+}
+
+.quickedit-settings .hint { margin-top: 10px; }
+#quickedit-command { min-height: 70px; }
+.quickedit-settings h2 { margin: 16px 0 8px; font-size: 16px; }
+.quickedit-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+#quickedit-occurrence {
+  display: block;
+  width: 100%;
+  margin-top: 10px;
+  padding: 10px;
+  border: 1px solid #839e95;
+  border-radius: 9px;
+  font: inherit;
+  font-size: 16px;
+  background: #f9fcfb;
+}
+#quickedit-occurrence[hidden] { display: none; }
+.quickedit-settings button:disabled { opacity: .55; cursor: default; }

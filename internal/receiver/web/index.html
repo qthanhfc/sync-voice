@@ -6,24 +6,116 @@
   <meta name="theme-color" content="#eff5f3">
   <title>SyncVoice</title>
   <link rel="stylesheet" href="/phone.css">
+  <script src="/language.js" defer></script>
+  <script src="/vocabulary.js" defer></script>
+  <script src="/cleanup.js" defer></script>
+  <script src="/quickedit.js" defer></script>
+  <script src="/quickedit-ui.js" defer></script>
   <script src="/phone.js" defer></script>
 </head>
 <body>
   <main>
     <header>
-      <h1>SyncVoice</h1>
+      <div class="title-row">
+        <h1>SyncVoice</h1>
+        <button id="language" class="language" type="button" lang="en">English</button>
+      </div>
       <p class="connection" id="connection" role="status">Đang kết nối…</p>
-      <button class="reconnect" id="reconnect" type="button" hidden>Thử kết nối lại</button>
+      <button class="reconnect" id="reconnect" type="button" data-text="reconnect" hidden>Thử kết nối lại</button>
     </header>
-    <section aria-label="Gửi chữ tới máy tính">
-      <label for="draft">Nội dung</label>
-      <p class="hint" id="dictation-help">Chạm ô bên dưới, rồi bật micro trên bàn phím để đọc.</p>
-      <textarea id="draft" rows="4" maxlength="2000" aria-describedby="dictation-help"></textarea>
+    <section aria-labelledby="content-label">
+      <label id="content-label" for="draft" data-text="content">Nội dung</label>
+      <p class="hint" id="dictation-help" data-text="dictation">Chạm ô bên dưới, rồi bật micro trên bàn phím để đọc.</p>
+      <textarea id="draft" rows="4" maxlength="2000" autocomplete="off" aria-describedby="dictation-help"></textarea>
+      <label class="cleanup-option" for="cleanup-enabled">
+        <input id="cleanup-enabled" type="checkbox" checked aria-describedby="cleanup-help">
+        <span data-text="cleanupTitle">Làm sạch lời nói</span>
+      </label>
+      <p id="cleanup-help" class="hint" data-text="cleanupHint">Gợi ý bỏ tiếng đệm, chỉnh dấu câu cơ bản và rút gọn câu tự sửa rõ ràng cùng đơn vị. Giữ nguyên câu mơ hồ để bạn kiểm tra.</p>
+      <div id="vocabulary-review" class="vocabulary-review" hidden>
+        <p class="hint" data-text="vocabularyReview">Bản gợi ý — xem trước khi áp dụng:</p>
+        <p id="vocabulary-preview" class="vocabulary-preview"></p>
+        <p id="vocabulary-limit" class="hint" data-text="vocabularyLimit" hidden>Bản gợi ý vượt giới hạn 2.000 ký tự. Hãy rút ngắn nội dung hoặc sửa từ điển.</p>
+        <button id="vocabulary-apply" class="reconnect" type="button" data-text="vocabularyApply">Áp dụng gợi ý</button>
+      </div>
+      <button id="vocabulary-undo" class="reconnect" type="button" data-text="vocabularyUndo" hidden>Hoàn tác chỉnh sửa</button>
       <button id="send" type="button" disabled>Gửi</button>
-      <p class="hint target">Đặt con trỏ vào ô bạn muốn nhập trên máy tính trước khi gửi.</p>
+      <p class="hint target" data-text="target">Đặt con trỏ vào ô bạn muốn nhập trên máy tính trước khi gửi.</p>
       <p class="message" id="message" role="status"></p>
     </section>
-    <noscript>Hãy bật JavaScript để ghép đôi và gửi chữ.</noscript>
+    <details class="share-setup quickedit-settings" open>
+      <summary data-edit-text="title">Sửa nhanh đoạn vừa nói</summary>
+      <p class="hint" id="quickedit-help" data-edit-text="help">Đọc hoặc gõ lệnh vào ô bên dưới, ví dụ: đổi hai giây thành năm giây. Lệnh chỉ tạo bản xem trước.</p>
+      <label for="quickedit-command" data-edit-text="command">Lệnh sửa</label>
+      <textarea id="quickedit-command" rows="2" maxlength="500" autocomplete="off" aria-describedby="quickedit-help"></textarea>
+      <button id="quickedit-preview" class="reconnect" type="button" data-edit-text="preview">Xem bản sửa</button>
+      <select id="quickedit-occurrence" aria-label="Chọn vị trí cần đổi" hidden></select>
+      <div id="quickedit-review" class="vocabulary-review" hidden>
+        <p id="quickedit-text" class="vocabulary-preview"></p>
+        <button id="quickedit-apply" class="reconnect" type="button" data-edit-text="apply">Áp dụng vào bản nháp</button>
+      </div>
+      <div id="recent-panel" hidden>
+        <h2 data-edit-text="recent">Đoạn gần nhất</h2>
+        <p id="recent-text" class="vocabulary-preview"></p>
+        <p id="recent-hint" class="hint"></p>
+        <div class="quickedit-actions">
+          <button id="recent-restore" class="reconnect" type="button" data-edit-text="restore">Khôi phục vào ô Nội dung</button>
+          <button id="recent-update" class="reconnect" type="button" data-edit-text="update" hidden>Cập nhật đoạn trên máy tính</button>
+          <button id="recent-undo" class="reconnect" type="button" data-edit-text="undo" disabled>Hoàn tác đoạn trên máy tính</button>
+        </div>
+      </div>
+      <button id="recent-retry" class="reconnect" type="button" data-edit-text="retry" hidden>Kiểm tra / thử lại thao tác</button>
+      <p id="quickedit-status" class="message" role="status"></p>
+    </details>
+    <details class="share-setup vocabulary-settings">
+      <summary data-text="vocabularyTitle">Từ điển Việt–Anh</summary>
+      <p class="hint" data-text="vocabularyHint">Thêm cách bàn phím thường nhận sai và cách viết đúng để gợi ý sửa trước khi gửi. Ví dụ: type script => TypeScript. Mỗi dòng một cặp; để trống để tắt gợi ý.</p>
+      <label for="vocabulary-entries" data-text="vocabularyEntries">Chữ nhận được => Chữ mong muốn</label>
+      <textarea id="vocabulary-entries" rows="6" maxlength="8192" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
+      <button id="vocabulary-save" class="reconnect" type="button" data-text="vocabularySave">Lưu từ điển</button>
+      <p class="hint" data-text="vocabularyStorage">Từ điển được lưu trong trình duyệt cho địa chỉ SyncVoice hiện tại. Việc nhận dạng giọng nói vẫn do bàn phím điện thoại thực hiện.</p>
+      <p id="vocabulary-status" class="message" role="status"></p>
+    </details>
+    <details class="share-setup" id="share-setup" hidden>
+      <summary data-text="shareSetup">Thiết lập gửi từ ứng dụng khác</summary>
+      <p class="hint" data-text="shareHint">Thiết lập một lần cho phiên ghép đôi này. Giữ riêng thông tin kết nối.</p>
+      <button class="reconnect" id="share-prepare" type="button" data-text="sharePrepare">Hiện thông tin kết nối</button>
+      <div class="share-settings" id="share-settings" hidden>
+        <div id="share-android">
+          <label for="share-link" data-text="shareAndroid">Android · Liên kết kết nối</label>
+          <div class="share-copy">
+            <input id="share-link" type="text" readonly>
+            <button type="button" data-copy="share-link" data-text="shareCopy">Sao chép</button>
+          </div>
+        </div>
+        <div id="share-iphone">
+          <label for="share-url" data-text="shareURL">iPhone · URL cho Phím tắt</label>
+          <div class="share-copy">
+            <input id="share-url" type="text" readonly>
+            <button type="button" data-copy="share-url" data-text="shareCopy">Sao chép</button>
+          </div>
+          <label for="share-auth">iPhone · Authorization</label>
+          <div class="share-copy">
+            <input id="share-auth" type="text" readonly>
+            <button type="button" data-copy="share-auth" data-text="shareCopy">Sao chép</button>
+          </div>
+          <div class="shortcut-guide" aria-labelledby="shortcut-title">
+            <h2 id="shortcut-title" data-text="shortcutTitle">Tạo Phím tắt trên iPhone</h2>
+            <ol>
+              <li data-text="shortcutCreate">Mở ứng dụng Phím tắt, bấm + và đặt tên “Gửi tới SyncVoice”. Bật Hiển thị trong bảng chia sẻ và chỉ giữ loại đầu vào Văn bản.</li>
+              <li data-text="shortcutValues">Thêm hai tác vụ Văn bản. Dán URL cho Phím tắt ở trên vào tác vụ đầu; dán toàn bộ Authorization, gồm cả Bearer, vào tác vụ thứ hai. Dùng đầu ra của hai tác vụ làm biến URL và Authorization cho các bước sau.</li>
+              <li data-text="shortcutRequest">Thêm Lấy nội dung của URL, chọn biến URL và phương thức POST. Trong Hiển thị thêm, thêm header Authorization với biến Authorization. Chọn nội dung yêu cầu JSON, thêm trường văn bản text với giá trị Đầu vào Phím tắt.</li>
+              <li data-text="shortcutMessage">Thêm Lấy giá trị từ từ điển để đọc khóa message từ kết quả POST ở bước 3, rồi đưa giá trị vào Hiển thị thông báo.</li>
+              <li data-text="shortcutConfirm">Đọc thêm khóa receipt từ chính kết quả POST ở bước 3. Thêm Nếu receipt có giá trị; bên trong, thêm Lấy nội dung của URL với cùng URL, POST và header Authorization. Chọn JSON, thêm trường văn bản confirm với giá trị receipt để xác nhận đã nhận kết quả.</li>
+            </ol>
+            <p class="hint" data-text="shortcutUse">Để dùng: đặt con trỏ vào ô đích trên máy tính; trên iPhone, bôi đen chữ trong ứng dụng rồi chọn Chia sẻ → Gửi tới SyncVoice.</p>
+            <p class="hint" data-text="shortcutSession">Sau khi ngắt ghép đôi hoặc khởi động lại SyncVoice trên máy tính, quét QR mới và cập nhật hai tác vụ Văn bản trong Phím tắt. Nếu chưa có xác nhận gửi, thử lại cùng đoạn chữ trong cùng phiên ghép đôi.</p>
+          </div>
+        </div>
+      </div>
+      <p class="message" id="share-status" role="status"></p>
+    </details>
+    <noscript>Hãy bật JavaScript để ghép đôi và gửi chữ. / Enable JavaScript to pair and send text.</noscript>
   </main>
 </body>
 </html>

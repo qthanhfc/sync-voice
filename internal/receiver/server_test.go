@@ -32,7 +32,9 @@ func TestPairingExpiresAndCanBeClaimedByOnePhone(t *testing.T) {
 	assertStatus(t, pairRequest(server, expired, phoneToken), http.StatusGone)
 	response := pairRequest(server, code, phoneToken)
 	assertStatus(t, response, http.StatusOK)
-	if got := decodeJSON[sessionInfo](t, response); got != (sessionInfo{"Máy tính", "Điện thoại (1)", 1}) {
+	if got := decodeJSON[sessionInfo](t, response); got != (sessionInfo{
+		Name: "Máy tính", Device: "Điện thoại (1)", DeviceEN: "Phone (1)", Next: 1,
+	}) {
 		t.Fatalf("session = %+v", got)
 	}
 	assertStatus(t, pairRequest(server, code, phoneToken), http.StatusOK)
@@ -71,14 +73,14 @@ func TestPhonesStayPairedAndKeepIndependentReceipts(t *testing.T) {
 
 	second := pairRequest(server, qrCode(t, server), otherToken, "Mozilla/5.0 (Linux; Android 10)")
 	assertStatus(t, second, http.StatusOK)
-	if got := decodeJSON[sessionInfo](t, first); got != (sessionInfo{"PC", "iPhone (1)", 1}) {
+	if got := decodeJSON[sessionInfo](t, first); got != (sessionInfo{Name: "PC", Device: "iPhone (1)", Next: 1}) {
 		t.Fatalf("iPhone session = %+v", got)
 	}
-	if got := decodeJSON[sessionInfo](t, second); got != (sessionInfo{"PC", "Android (2)", 1}) {
+	if got := decodeJSON[sessionInfo](t, second); got != (sessionInfo{Name: "PC", Device: "Android (2)", Next: 1}) {
 		t.Fatalf("Android session = %+v", got)
 	}
 	devices := server.Devices()
-	if !slices.Equal(devices, []Device{{1, "iPhone (1)"}, {2, "Android (2)"}}) {
+	if !slices.Equal(devices, []Device{{ID: 1, Label: "iPhone (1)"}, {ID: 2, Label: "Android (2)"}}) {
 		t.Fatalf("devices = %+v", devices)
 	}
 
@@ -111,6 +113,45 @@ func TestPhonesStayPairedAndKeepIndependentReceipts(t *testing.T) {
 	}
 	server.Close()
 	assertStatus(t, request(server, "GET", "/api/session", otherToken, ""), http.StatusUnauthorized)
+}
+
+func TestRenamingKeepsThePhoneSessionAndItsSendReceipt(t *testing.T) {
+	deliveries := 0
+	server := newServer(testAddress, "PC", func(string) Delivery {
+		deliveries++
+		return Sent
+	}, nil)
+	assertStatus(t, pairRequest(server, qrCode(t, server), phoneToken), http.StatusOK)
+	assertStatus(t, pairRequest(server, qrCode(t, server), otherToken, "Android"), http.StatusOK)
+	const body = `{"sequence":1,"text":"Xin chào"}`
+	assertStatus(t, request(server, "POST", "/api/send", phoneToken, body), http.StatusOK)
+
+	for _, name := range []string{" ", "Hai\ndòng", "Hai\u2028dòng", strings.Repeat("🌱", MaxDeviceNameUnits/2+1)} {
+		if err := server.RenameDevice(1, name); err != ErrInvalidDeviceName {
+			t.Fatalf("rename to %q: %v", name, err)
+		}
+	}
+	const customName = "Máy cá nhân 🌱"
+	if err := server.RenameDevice(1, " "+customName+" "); err != nil {
+		t.Fatal(err)
+	}
+	devices := server.Devices()
+	if !slices.Equal(devices, []Device{{ID: 1, Label: customName}, {ID: 2, Label: "Android (2)"}}) {
+		t.Fatalf("devices = %+v", devices)
+	}
+	current := request(server, "GET", "/api/session", phoneToken, "")
+	if got := decodeJSON[sessionInfo](t, current); got != (sessionInfo{Name: "PC", Device: customName, Next: 2}) {
+		t.Fatalf("renamed session = %+v", got)
+	}
+	assertStatus(t, request(server, "POST", "/api/send", phoneToken, body), http.StatusOK)
+	if deliveries != 1 {
+		t.Fatalf("deliveries = %d", deliveries)
+	}
+
+	server.Disconnect(1)
+	if err := server.RenameDevice(1, customName); err != ErrDeviceNotFound {
+		t.Fatalf("rename disconnected phone: %v", err)
+	}
 }
 
 func TestConcurrentRetriesInsertUnicodeOnce(t *testing.T) {

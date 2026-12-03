@@ -1,41 +1,66 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/netip"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/lxn/walk"
 	"github.com/lxn/walk/declarative"
+	"github.com/lxn/win"
 	"github.com/skip2/go-qrcode"
 	"golang.org/x/sys/windows"
 
+	"syncvoice/internal/locale"
 	"syncvoice/internal/localnet"
 	"syncvoice/internal/receiver"
+	"syncvoice/internal/translation"
 )
 
 //go:generate go tool rsrc -arch amd64 -manifest SyncVoice.manifest -ico SyncVoice.ico -o resources_windows_amd64.syso
 
 func main() {
-	if err := run(); err != nil {
+	background := len(os.Args) == 2 && os.Args[1] == backgroundArgument
+	if err := run(background); err != nil {
 		walk.MsgBox(nil, "SyncVoice", err.Error(), walk.MsgBoxOK|walk.MsgBoxIconError)
 	}
 }
 
 type desktop struct {
-	name          string
-	window        *walk.MainWindow
-	tray          *walk.NotifyIcon
-	pairAction    *walk.Action
-	stopAction    *walk.Action
-	networkChoice *walk.ComboBox
-	status        *walk.Label
-	qrView        *walk.ImageView
-	qr            *walk.Bitmap
+	editor          *windowsEditTracker
+	name            string
+	english         bool
+	window          *walk.MainWindow
+	tray            *walk.NotifyIcon
+	pairAction      *walk.Action
+	renameAction    *walk.Action
+	stopAction      *walk.Action
+	startMenuAction *walk.Action
+	startupAction   *walk.Action
+	exitAction      *walk.Action
+	heading         *walk.Label
+	scanHint        *walk.Label
+	networkLabel    *walk.Label
+	privacyHint     *walk.Label
+	languageButton  *walk.PushButton
+	newCodeButton   *walk.PushButton
+	networkChoice   *walk.ComboBox
+	outputChoice    *walk.ComboBox
+	outputLabel     *walk.Label
+	outputHint      *walk.Label
+	output          translation.Settings
+	outputCodes     []translation.Language
+	updatingOutput  bool
+	status          *walk.Label
+	statusText      locale.Text
+	qrView          *walk.ImageView
+	qr              *walk.Bitmap
 
 	networks   []localnet.Candidate
 	refreshing bool
@@ -48,13 +73,15 @@ type desktop struct {
 	closing bool
 }
 
-func run() error {
+func run(background bool) error {
 	mutex, err := windows.CreateMutex(nil, false, windows.StringToUTF16Ptr(`Local\SyncVoice`))
 	if mutex != 0 {
 		defer windows.CloseHandle(mutex)
 	}
 	if errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
-		walk.MsgBox(nil, "SyncVoice", "SyncVoice đang chạy. Hãy mở biểu tượng ở khay hệ thống.", walk.MsgBoxOK|walk.MsgBoxIconInformation)
+		if !background && !reopenRunningInstance() {
+			walk.MsgBox(nil, "SyncVoice", "SyncVoice đang chạy. Hãy mở từ khay hệ thống.\nSyncVoice is already running. Open it from the system tray.", walk.MsgBoxOK|walk.MsgBoxIconInformation)
+		}
 		return nil
 	}
 	if err != nil {
@@ -71,7 +98,8 @@ func run() error {
 	if err != nil || name == "" {
 		name = "Windows"
 	}
-	app := &desktop{name: name}
+	app := &desktop{name: name, editor: newWindowsEditTracker()}
+	defer app.editor.Close()
 	if err := app.createWindow(icon); err != nil {
 		return err
 	}
@@ -93,17 +121,24 @@ func run() error {
 	if err := app.setupTray(icon); err != nil {
 		return err
 	}
+	app.applyLanguage()
 	if err := app.tray.SetVisible(true); err != nil {
 		return err
 	}
-	app.window.Closing().Attach(func(cancel *bool, reason walk.CloseReason) {
-		if reason == walk.CloseReasonUser {
-			*cancel = true
-			app.window.Hide()
-			app.cancelPairing()
-		}
+	app.window.Closing().Attach(func(cancel *bool, _ walk.CloseReason) {
+		*cancel = true
+		app.window.Hide()
+		app.cancelPairing()
 	})
-	app.openPairing()
+	if closeReopen, err := listenForReopen(reopenWindowClass, app.reopen); err == nil {
+		defer closeReopen()
+	}
+	if !background {
+		app.openPairing()
+	}
+	ctx, stopCatalog := context.WithCancel(context.Background())
+	defer stopCatalog()
+	go app.output.Watch(ctx, func() { app.onUI(app.refreshOutputChoices) })
 	app.window.Run()
 	return nil
 }
@@ -114,29 +149,39 @@ func (d *desktop) createWindow(icon *walk.Icon) error {
 		Title:    "SyncVoice",
 		Icon:     icon,
 		Visible:  false,
-		Size:     declarative.Size{Width: 430, Height: 520},
-		MinSize:  declarative.Size{Width: 400, Height: 500},
+		Size:     declarative.Size{Width: 430, Height: 580},
+		MinSize:  declarative.Size{Width: 400, Height: 540},
 		Font:     declarative.Font{Family: "Segoe UI", PointSize: 10},
 		Layout: declarative.VBox{
 			Margins: declarative.Margins{Left: 24, Right: 24, Top: 20, Bottom: 20},
 			Spacing: 10,
 		},
 		Children: []declarative.Widget{
-			declarative.Label{
-				Text: "Ghép đôi điện thoại",
-				Font: declarative.Font{Family: "Segoe UI", PointSize: 16, Bold: true},
+			declarative.Composite{
+				Layout: declarative.HBox{MarginsZero: true},
+				Children: []declarative.Widget{
+					declarative.Label{AssignTo: &d.heading, Font: declarative.Font{Family: "Segoe UI", PointSize: 16, Bold: true}},
+					declarative.HSpacer{},
+					declarative.PushButton{AssignTo: &d.languageButton, OnClicked: func() {
+						d.english = !d.english
+						d.applyLanguage()
+					}},
+				},
 			},
-			declarative.Label{Text: "Dùng camera điện thoại quét mã QR."},
-			declarative.Label{Text: "Mạng PC đang dùng"},
+			declarative.Label{AssignTo: &d.scanHint},
+			declarative.Label{AssignTo: &d.networkLabel},
 			declarative.ComboBox{AssignTo: &d.networkChoice, OnCurrentIndexChanged: func() {
 				if !d.refreshing {
 					d.showQR()
 				}
 			}},
 			declarative.ImageView{AssignTo: &d.qrView, Mode: declarative.ImageViewModeShrink, StretchFactor: 1},
-			declarative.Label{AssignTo: &d.status, Text: "Đang tìm mạng nội bộ…"},
-			declarative.Label{Text: "HTTP có thể để lộ chữ. Hãy dùng Wi-Fi riêng."},
-			declarative.PushButton{Text: "Tạo mã mới", OnClicked: d.reloadNetworks},
+			declarative.Label{AssignTo: &d.status},
+			declarative.Label{AssignTo: &d.outputLabel},
+			declarative.ComboBox{AssignTo: &d.outputChoice, OnCurrentIndexChanged: d.changeOutput},
+			declarative.Label{AssignTo: &d.outputHint},
+			declarative.Label{AssignTo: &d.privacyHint},
+			declarative.PushButton{AssignTo: &d.newCodeButton, OnClicked: d.reloadNetworks},
 		},
 	}).Create()
 }
@@ -146,18 +191,28 @@ func (d *desktop) setupTray(icon *walk.Icon) error {
 		return err
 	}
 	d.pairAction = walk.NewAction()
-	d.pairAction.SetText("Ghép đôi")
 	d.pairAction.Triggered().Attach(d.openPairing)
+	renameMenu, err := walk.NewMenu()
+	if err != nil {
+		return err
+	}
+	d.renameAction = walk.NewMenuAction(renameMenu)
 	stopMenu, err := walk.NewMenu()
 	if err != nil {
 		return err
 	}
 	d.stopAction = walk.NewMenuAction(stopMenu)
-	d.stopAction.SetText("Ngắt kết nối")
-	exit := walk.NewAction()
-	exit.SetText("Thoát")
-	exit.Triggered().Attach(func() { walk.App().Exit(0) })
-	for _, action := range []*walk.Action{d.pairAction, d.stopAction, exit} {
+	d.startMenuAction = walk.NewAction()
+	d.startMenuAction.Triggered().Attach(d.addToStartMenu)
+	d.startupAction = walk.NewAction()
+	if err := d.startupAction.SetCheckable(true); err != nil {
+		return err
+	}
+	d.refreshStartupAction()
+	d.startupAction.Triggered().Attach(d.toggleStartup)
+	d.exitAction = walk.NewAction()
+	d.exitAction.Triggered().Attach(func() { walk.App().Exit(0) })
+	for _, action := range []*walk.Action{d.pairAction, d.renameAction, d.stopAction, d.startMenuAction, d.startupAction, d.exitAction} {
 		if err := d.tray.ContextMenu().Actions().Add(action); err != nil {
 			return err
 		}
@@ -166,31 +221,44 @@ func (d *desktop) setupTray(icon *walk.Icon) error {
 		if button == walk.LeftButton {
 			d.openPairing()
 		}
+		if button == walk.RightButton {
+			d.refreshStartupAction()
+		}
 	})
-	d.updateTray()
 	return nil
 }
 
 func (d *desktop) updateTray() {
 	server := d.server
-	actions := d.stopAction.Menu().Actions()
-	actions.Clear()
+	renameActions := d.renameAction.Menu().Actions()
+	stopActions := d.stopAction.Menu().Actions()
+	renameActions.Clear()
+	stopActions.Clear()
 	var devices []receiver.Device
 	if server != nil {
 		devices = server.Devices()
 	}
 	for _, device := range devices {
+		label := strings.ReplaceAll(device.Name(d.english), "&", "&&")
+		if label == "-" {
+			label = "\u2060-" // Walk treats a lone dash as a menu separator.
+		}
+		rename := walk.NewAction()
+		rename.SetText(label)
+		rename.Triggered().Attach(func() { d.renameDevice(server, device) })
+		renameActions.Add(rename)
 		action := walk.NewAction()
-		action.SetText(device.Label)
+		action.SetText(label)
 		action.Triggered().Attach(func() { d.disconnect(server, device.ID) })
-		actions.Add(action)
+		stopActions.Add(action)
 	}
+	d.renameAction.SetEnabled(len(devices) > 0)
 	d.stopAction.SetEnabled(len(devices) > 0)
 	d.networkChoice.SetEnabled(len(devices) == 0 && len(d.networks) > 0)
 	if len(devices) > 0 {
-		d.tray.SetToolTip(fmt.Sprintf("SyncVoice · %d thiết bị đã ghép đôi", len(devices)))
+		d.tray.SetToolTip(fmt.Sprintf(d.text("SyncVoice · Thiết bị đã ghép đôi (%d)", "SyncVoice · Paired devices (%d)"), len(devices)))
 	} else {
-		d.tray.SetToolTip("SyncVoice · Ghép đôi điện thoại")
+		d.tray.SetToolTip(d.text("SyncVoice · Ghép đôi điện thoại", "SyncVoice · Pair a phone"))
 	}
 }
 
@@ -207,8 +275,24 @@ func (d *desktop) disconnect(server *receiver.Server, deviceID uint64) {
 
 func (d *desktop) openPairing() {
 	d.reloadNetworks()
+	d.showWindow()
+}
+
+func (d *desktop) reopen() {
+	if !d.window.Visible() {
+		d.openPairing()
+		return
+	}
+	d.showWindow()
+}
+
+func (d *desktop) showWindow() {
+	hwnd := d.window.Handle()
 	d.window.Show()
-	d.window.Activate()
+	if win.IsIconic(hwnd) {
+		win.ShowWindow(hwnd, win.SW_RESTORE)
+	}
+	win.SetForegroundWindow(hwnd)
 }
 
 func (d *desktop) reloadNetworks() {
@@ -226,7 +310,7 @@ func (d *desktop) reloadNetworks() {
 		d.networks = nil
 		d.networkChoice.SetEnabled(false)
 		d.networkChoice.SetModel(nil)
-		d.status.SetText("Hãy kết nối PC với mạng nội bộ rồi tạo mã mới.")
+		d.setStatus("Hãy kết nối PC với mạng nội bộ rồi tạo mã mới.", "Connect this PC to your local network and create a new code.")
 		return
 	}
 
@@ -269,9 +353,9 @@ func (d *desktop) showQR() {
 	if d.server == nil {
 		server, err := receiver.Listen(ip, d.name, typeText, func(server *receiver.Server, expires time.Time) {
 			d.onUI(func() { d.onPaired(server, expires) })
-		})
+		}, receiver.SendOptions{SelectedOutput: d.output.Selected, CaptureFocus: captureWindowsFocus, TrackInsertion: d.editor.Insert})
 		if err != nil {
-			d.status.SetText("Không mở được kết nối. Hãy chọn lại mạng.")
+			d.setStatus("Không mở được kết nối. Hãy chọn lại mạng.", "Could not open the connection. Select the network again.")
 			return
 		}
 		d.server, d.listenIP = server, ip
@@ -293,14 +377,14 @@ func (d *desktop) showQR() {
 		return
 	}
 	d.setQR(image)
-	d.status.SetText("Mã QR có hiệu lực trong 2 phút.")
+	d.setStatus("Mã QR có hiệu lực trong 2 phút.", "This QR code is valid for two minutes.")
 	d.stopTimer()
 	d.expires = expires
 	d.timer = time.AfterFunc(time.Until(expires), func() {
 		d.onUI(func() {
 			if d.expires.Equal(expires) {
 				d.setQR(nil)
-				d.status.SetText("Mã QR đã hết hạn. Bấm Tạo mã mới.")
+				d.setStatus("Mã QR đã hết hạn. Bấm Tạo mã mới.", "The QR code has expired. Click Create new code.")
 			}
 		})
 	})
@@ -308,7 +392,7 @@ func (d *desktop) showQR() {
 
 func (d *desktop) qrError() {
 	d.cancelPairing()
-	d.status.SetText("Không tạo được mã QR. Hãy thử tạo mã mới.")
+	d.setStatus("Không tạo được mã QR. Hãy thử tạo mã mới.", "Could not create a QR code. Try creating a new one.")
 }
 
 func (d *desktop) setQR(image *walk.Bitmap) {

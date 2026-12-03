@@ -1,6 +1,6 @@
 param(
     [ValidatePattern('^v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$')]
-    [string]$Version = 'v0.3.0',
+    [string]$Version = 'v0.8.0',
     [ValidateSet('windows-x64', 'macos-x64', 'macos-arm64', 'linux-x64', 'linux-arm64')]
     [string]$Target = 'windows-x64',
     [string]$Go = 'go'
@@ -30,11 +30,9 @@ foreach ($key in $buildEnvironment.Keys) {
 
 Push-Location (Join-Path $PSScriptRoot '..')
 try {
-    if ($goOS -eq 'windows') {
-        $hostPlatform = & $Go env GOHOSTOS GOHOSTARCH
-        if (($hostPlatform -join '/') -ne 'windows/amd64') {
-            throw 'Generate the Windows release on Windows with an x64 Go toolchain.'
-        }
+    $hostOS, $hostArch = & $Go env GOHOSTOS GOHOSTARCH
+    if ($goOS -eq 'windows' -and "$hostOS/$hostArch" -ne 'windows/amd64') {
+        throw 'Generate the Windows release on Windows with an x64 Go toolchain.'
     }
     foreach ($key in $buildEnvironment.Keys) {
         [Environment]::SetEnvironmentVariable($key, $buildEnvironment[$key], 'Process')
@@ -50,6 +48,15 @@ try {
     }
     New-Item -ItemType Directory -Path $buildDir -Force | Out-Null
     $executable = "$buildDir/$fileName"
+    $package = $executable
+    if ($goOS -eq 'darwin') {
+        $package = "$buildDir/SyncVoice.app"
+        $executable = "$package/Contents/MacOS/$fileName"
+        New-Item -ItemType Directory -Path "$package/Contents/MacOS" -Force | Out-Null
+        $bundleVersion = $Version.Substring(1).Split('-')[0]
+        (Get-Content -LiteralPath 'scripts/macos/Info.plist' -Raw).Replace('@VERSION@', $bundleVersion) |
+            Set-Content -LiteralPath "$package/Contents/Info.plist" -Encoding utf8
+    }
     & $Go build -trimpath -buildvcs=false -ldflags $linkFlags -o $executable ./cmd/syncvoice
 
     $notices = "$buildDir/THIRD-PARTY-NOTICES.txt"
@@ -82,8 +89,14 @@ try {
     ($content + $vendorNotices) | Set-Content -LiteralPath $notices -Encoding utf8
 
     $archive = "dist/SyncVoice-$Version-$Target.zip"
-    $files = @($executable, $notices, 'LICENSE', 'README.md', 'docs')
-    Compress-Archive -LiteralPath $files -DestinationPath $archive -Force
+    $files = @($package, $notices, 'LICENSE', 'README.md', 'docs')
+    if ($goOS -eq 'darwin') {
+        $env:GOOS = $hostOS
+        $env:GOARCH = $hostArch
+        & $Go run ./scripts/package-macos.go $archive @files
+    } else {
+        Compress-Archive -LiteralPath $files -DestinationPath $archive -Force
+    }
     $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
     "$hash  $(Split-Path -Leaf $archive)" | Set-Content -LiteralPath "$archive.sha256" -Encoding ascii
     Get-Item -LiteralPath $executable, $archive, "$archive.sha256" |

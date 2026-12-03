@@ -7,12 +7,13 @@ import (
 
 	"github.com/ebitengine/purego"
 
+	"syncvoice/internal/locale"
 	"syncvoice/internal/localui"
 	"syncvoice/internal/receiver"
 )
 
 const (
-	browserCommand      = "open"
+	browserCommand      = "/usr/bin/open"
 	sessionEventTap     = 1
 	combinedSession     = 0
 	shiftCtrlAltCommand = 0x001e0000
@@ -66,14 +67,23 @@ func platformKeyboard() (localui.Keyboard, error) {
 		}
 		purego.RegisterFunc(symbol.target, address)
 	}
-	return localui.Keyboard{Type: keyboard.typeText, Status: keyboard.status, Enable: keyboard.enable}, nil
+	return localui.Keyboard{
+		Type: keyboard.typeText, Status: keyboard.status, Enable: keyboard.enable,
+		CaptureFocus: quartzFocusCapture(foundation, keyboard),
+	}, nil
 }
 
 func (k *quartzKeyboard) status() localui.KeyboardStatus {
 	if k.preflight() {
-		return localui.KeyboardStatus{Message: "macOS đã cấp quyền nhập liệu.", Ready: true}
+		return localui.KeyboardStatus{Message: locale.Text{
+			Vi: "macOS đã cấp quyền nhập liệu.",
+			En: "macOS has granted typing access.",
+		}, Ready: true}
 	}
-	return localui.KeyboardStatus{Message: "Cấp quyền Trợ năng để SyncVoice chèn chữ vào ô đang nhập."}
+	return localui.KeyboardStatus{Message: locale.Text{
+		Vi: "Cấp quyền Trợ năng để SyncVoice chèn chữ vào ô đang nhập.",
+		En: "Grant Accessibility access so SyncVoice can type in the active field.",
+	}}
 }
 
 func (k *quartzKeyboard) enable() {

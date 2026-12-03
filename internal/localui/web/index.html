@@ -6,39 +6,62 @@
   <meta name="theme-color" content="#eff5f3">
   <title>SyncVoice</title>
   <link rel="stylesheet" href="/desktop.css">
+  <script src="/language.js" defer></script>
   <script src="/desktop.js" defer></script>
 </head>
 <body>
   <main>
     <header>
       <h1>SyncVoice</h1>
-      <button id="quit" class="secondary" type="button" disabled>Thoát</button>
+      <div class="actions">
+        <button id="language" class="secondary" type="button" lang="en">English</button>
+        <button id="quit" class="secondary" type="button" data-text="quit" disabled>Thoát</button>
+      </div>
     </header>
     <p id="notice" role="status">Đang kết nối với SyncVoice…</p>
     <div id="controls" hidden>
       <section aria-labelledby="pairing">
-        <h2 id="pairing">Ghép đôi điện thoại</h2>
-        <label for="network">Mạng máy tính</label>
+        <h2 id="pairing" data-text="pairing">Ghép đôi điện thoại</h2>
+        <label for="network" data-text="network">Mạng máy tính</label>
         <div class="network-row">
           <select id="network"></select>
-          <button id="pair" type="button">Tạo mã QR</button>
+          <button id="pair" type="button" data-text="createQR">Tạo mã QR</button>
         </div>
         <img id="qr" alt="Mã QR ghép đôi" width="240" height="240" hidden>
         <p id="pairing-help" class="hint"></p>
-        <p class="hint">Văn bản đi qua HTTP. Hãy dùng mạng riêng đáng tin cậy.</p>
+        <p class="hint" data-text="privacy">Văn bản đi qua HTTP. Hãy dùng mạng riêng đáng tin cậy.</p>
       </section>
       <section aria-labelledby="connected">
-        <h2 id="connected">Điện thoại đã ghép đôi</h2>
-        <p id="empty" class="hint">Chưa có điện thoại nào.</p>
+        <h2 id="connected" data-text="pairedPhones">Điện thoại đã ghép đôi</h2>
+        <p id="empty" class="hint" data-text="noPhones">Chưa có điện thoại nào.</p>
         <ul id="devices"></ul>
-        <p class="hint">Đặt con trỏ vào ô bạn muốn nhập trên máy tính trước khi chạm Gửi trên điện thoại.</p>
+        <p class="hint" data-text="typingHint">Đặt con trỏ vào ô bạn muốn nhập trên máy tính trước khi chạm Gửi trên điện thoại.</p>
       </section>
       <section aria-labelledby="keyboard">
-        <h2 id="keyboard">Nhập liệu trên máy tính</h2>
+        <h2 id="keyboard" data-text="typing">Nhập liệu trên máy tính</h2>
         <p id="keyboard-status" class="hint" role="status"></p>
-        <button id="enable" type="button" hidden>Cho phép nhập liệu</button>
+        <button id="enable" type="button" data-text="allowTyping" hidden>Cho phép nhập liệu</button>
+        <div class="network-row output-row">
+          <label for="output-language" data-text="outputLanguage">Ngôn ngữ đầu ra</label>
+          <select id="output-language" aria-describedby="output-hint">
+            <option value="original" data-text="outputOriginal">Giữ nguyên</option>
+          </select>
+        </div>
+        <p id="output-hint" class="hint" role="status" hidden></p>
       </section>
     </div>
   </main>
+  <dialog id="rename-dialog" aria-labelledby="rename-title">
+    <form id="rename-form">
+      <h2 id="rename-title" data-text="renamePhone">Đổi tên điện thoại</h2>
+      <label for="device-name" data-text="phoneName">Tên điện thoại</label>
+      <input id="device-name" type="text" maxlength="40" required autofocus>
+      <p id="rename-error" role="status"></p>
+      <div class="actions">
+        <button id="cancel-rename" class="secondary" type="button" data-text="cancel">Hủy</button>
+        <button id="save-name" type="submit" data-text="save">Lưu</button>
+      </div>
+    </form>
+  </dialog>
 </body>
 </html>

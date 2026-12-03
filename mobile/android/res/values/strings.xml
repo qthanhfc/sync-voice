@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SyncVoice</string>
+    <string name="share_action">Send to SyncVoice</string>
+    <string name="setup_hint">Scan the computer’s QR code. On the paired phone page, open Send from other apps and copy the Android connection link here.</string>
+    <string name="setup_link">Android connection link</string>
+    <string name="save_connection">Save connection</string>
+    <string name="connecting">Checking connection…</string>
+    <string name="connected">Connected to %1$s</string>
+    <string name="invalid_link">Paste the Android connection link from SyncVoice.</string>
+    <string name="setup_required">Connect this app to SyncVoice on your computer.</string>
+    <string name="setup">Set up connection</string>
+    <string name="restore_pending">Open pending text</string>
+    <string name="target">Destination: %1$s</string>
+    <string name="invalid_text">Select up to 2,000 characters of text.</string>
+    <string name="send">Send</string>
+    <string name="sending">Sending…</string>
+    <string name="retry">Retry</string>
+    <string name="close">Close</string>
+    <string name="unknown_send">Could not confirm the send. Check the destination, then tap Retry.</string>
+    <string name="offline">Could not reach your computer. Check the Wi-Fi and that SyncVoice is open.</string>
+    <string name="local_save_failed">Could not save this selection on your phone. Try again.</string>
+    <string name="message_key">messageEn</string>
+</resources>

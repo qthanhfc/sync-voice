@@ -21,19 +21,22 @@ import (
 
 	"github.com/skip2/go-qrcode"
 
+	"syncvoice/internal/locale"
 	"syncvoice/internal/localnet"
 	"syncvoice/internal/receiver"
+	"syncvoice/internal/translation"
 )
 
 type Keyboard struct {
-	Type   func(string) receiver.Delivery
-	Status func() KeyboardStatus
-	Enable func()
+	Type         func(string) receiver.Delivery
+	CaptureFocus func(context.Context) receiver.FocusGuard
+	Status       func() KeyboardStatus
+	Enable       func()
 }
 
 type KeyboardStatus struct {
-	Message string `json:"message"`
-	Ready   bool   `json:"ready"`
+	Message locale.Text `json:"message"`
+	Ready   bool        `json:"ready"`
 }
 
 type controller struct {
@@ -43,13 +46,15 @@ type controller struct {
 	keyboard Keyboard
 	discover func() ([]localnet.Candidate, error)
 	stop     context.CancelFunc
+	output   translation.Settings
 
-	mu       sync.Mutex
-	networks []localnet.Candidate
-	selected netip.Addr
-	phone    *receiver.Server
-	qr       string
-	expires  time.Time
+	mu         sync.Mutex
+	networks   []localnet.Candidate
+	selected   netip.Addr
+	phone      *receiver.Server
+	generation uint64
+	qr         string
+	expires    time.Time
 }
 
 //go:embed web
@@ -68,6 +73,7 @@ func Run(ctx context.Context, name string, keyboard Keyboard, openBrowser func(s
 		address: listener.Addr().String(), name: name, token: rand.Text(),
 		keyboard: keyboard, discover: localnet.Candidates, stop: stop,
 	}
+	go desk.output.Watch(ctx, nil)
 	defer desk.close()
 	// A missing network at startup can be fixed from the control page.
 	_ = desk.newPairing("")
@@ -81,10 +87,10 @@ func Run(ctx context.Context, name string, keyboard Keyboard, openBrowser func(s
 	go func() { done <- server.Serve(listener) }()
 
 	address := "http://" + desk.address + "/#" + desk.token
-	fmt.Println("Mở bảng điều khiển SyncVoice trong trình duyệt trên máy này")
+	fmt.Println("SyncVoice · Bảng điều khiển / Control panel")
 	fmt.Println(address)
 	if err := openBrowser(address); err != nil {
-		fmt.Println("Sao chép địa chỉ trên để mở bảng điều khiển.")
+		fmt.Println("Mở địa chỉ trên trong trình duyệt. / Open the address above in your browser.")
 	}
 
 	select {
@@ -106,9 +112,12 @@ func (c *controller) routes() http.Handler {
 	mux.HandleFunc("GET /{$}", asset("index.html", "text/html; charset=utf-8"))
 	mux.HandleFunc("GET /desktop.js", asset("desktop.js", "text/javascript; charset=utf-8"))
 	mux.HandleFunc("GET /desktop.css", asset("desktop.css", "text/css; charset=utf-8"))
+	mux.HandleFunc("GET /language.js", locale.ServeScript)
 	mux.HandleFunc("GET /api/state", c.authorize(c.state))
 	mux.HandleFunc("POST /api/pair", c.authorize(c.pair))
 	mux.HandleFunc("POST /api/disconnect", c.authorize(c.disconnect))
+	mux.HandleFunc("POST /api/rename", c.authorize(c.rename))
+	mux.HandleFunc("POST /api/output-language", c.authorize(c.outputLanguage))
 	mux.HandleFunc("POST /api/enable", c.authorize(c.enable))
 	mux.HandleFunc("POST /api/quit", c.authorize(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
@@ -148,16 +157,26 @@ type networkOption struct {
 }
 
 type desktopState struct {
-	Networks  []networkOption   `json:"networks"`
-	Selected  string            `json:"selected"`
-	Devices   []receiver.Device `json:"devices"`
-	QR        string            `json:"qr"`
-	Keyboard  KeyboardStatus    `json:"keyboard"`
-	CanEnable bool              `json:"canEnable"`
+	Networks           []networkOption              `json:"networks"`
+	Selected           string                       `json:"selected"`
+	Devices            []receiver.Device            `json:"devices"`
+	Generation         uint64                       `json:"generation"`
+	QR                 string                       `json:"qr"`
+	Keyboard           KeyboardStatus               `json:"keyboard"`
+	CanEnable          bool                         `json:"canEnable"`
+	OutputLanguage     translation.Language         `json:"outputLanguage"`
+	OutputOptions      []translation.LanguageOption `json:"outputOptions"`
+	TranslationOnline  bool                         `json:"translationOnline"`
+	TranslationAddress string                       `json:"translationAddress"`
 }
 
 func (c *controller) state(w http.ResponseWriter, _ *http.Request) {
-	result := desktopState{Keyboard: c.keyboard.Status(), CanEnable: c.keyboard.Enable != nil}
+	output := c.output.Status()
+	result := desktopState{
+		Keyboard: c.keyboard.Status(), CanEnable: c.keyboard.Enable != nil,
+		OutputLanguage: output.Selected, OutputOptions: output.Options, TranslationOnline: output.Online,
+		TranslationAddress: translation.LocalAddress,
+	}
 	c.mu.Lock()
 	for _, nic := range c.networks {
 		ip := nic.IP.String()
@@ -165,6 +184,7 @@ func (c *controller) state(w http.ResponseWriter, _ *http.Request) {
 	}
 	if c.phone != nil {
 		result.Devices = c.phone.Devices()
+		result.Generation = c.generation
 		result.Selected = c.selected.String()
 	}
 	if time.Now().Before(c.expires) {
@@ -194,7 +214,7 @@ func (c *controller) newPairing(requested string) error {
 
 	if c.phone != nil && c.phone.HasDevices() {
 		if requested != "" && requested != c.selected.String() {
-			return errors.New("Ngắt các điện thoại đang ghép đôi trước khi đổi mạng.")
+			return errors.New("networkInUse")
 		}
 		return c.issueQR()
 	}
@@ -202,7 +222,7 @@ func (c *controller) newPairing(requested string) error {
 	networks, err := c.discover()
 	if err != nil || len(networks) == 0 {
 		c.networks = nil
-		return errors.New("Hãy kết nối máy tính vào mạng nội bộ rồi tạo mã mới.")
+		return errors.New("networkRequired")
 	}
 	c.networks = networks
 	selected := networks[0].IP
@@ -218,7 +238,7 @@ func (c *controller) newPairing(requested string) error {
 			return candidate.IP.String() == requested
 		})
 		if index < 0 {
-			return errors.New("Địa chỉ mạng đã đổi. Hãy chọn lại mạng.")
+			return errors.New("networkChanged")
 		}
 		selected = networks[index].IP
 	}
@@ -226,17 +246,20 @@ func (c *controller) newPairing(requested string) error {
 	if c.phone != nil && c.selected != selected {
 		c.phone.CancelPairing()
 		if c.phone.HasDevices() {
-			return errors.New("Một điện thoại vừa ghép đôi. Ngắt máy đó trước khi đổi mạng.")
+			return errors.New("networkInUse")
 		}
 		c.phone.Close()
 		c.phone, c.qr, c.expires = nil, "", time.Time{}
 	}
 	if c.phone == nil {
-		phone, err := receiver.Listen(selected, c.name, c.keyboard.Type, c.paired)
+		phone, err := receiver.Listen(selected, c.name, c.keyboard.Type, c.paired, receiver.SendOptions{
+			SelectedOutput: c.output.Selected, CaptureFocus: c.keyboard.CaptureFocus,
+		})
 		if err != nil {
-			return errors.New("Không mở được kết nối LAN. Hãy chọn lại mạng.")
+			return errors.New("networkUnavailable")
 		}
 		c.phone, c.selected = phone, selected
+		c.generation++
 	}
 	return c.issueQR()
 }
@@ -247,7 +270,7 @@ func (c *controller) issueQR() error {
 	if address == "" || err != nil {
 		c.phone.CancelPairing()
 		c.qr, c.expires = "", time.Time{}
-		return errors.New("Không tạo được mã QR. Hãy thử lại.")
+		return errors.New("qrFailed")
 	}
 	c.qr = "data:image/png;base64," + base64.StdEncoding.EncodeToString(image)
 	c.expires = expires
@@ -277,12 +300,51 @@ func (c *controller) disconnect(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func (c *controller) rename(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		ID         uint64 `json:"id"`
+		Generation uint64 `json:"generation"`
+		Name       string `json:"name"`
+	}
+	if !decode(w, r, &input) {
+		return
+	}
+	c.mu.Lock()
+	err := receiver.ErrDeviceNotFound
+	if c.phone != nil && input.Generation == c.generation {
+		err = c.phone.RenameDevice(input.ID, input.Name)
+	}
+	c.mu.Unlock()
+	switch err {
+	case nil:
+		w.WriteHeader(http.StatusNoContent)
+	case receiver.ErrInvalidDeviceName:
+		reply(w, http.StatusBadRequest, map[string]string{"error": "invalidName"})
+	default:
+		reply(w, http.StatusNotFound, map[string]string{"error": "deviceMissing"})
+	}
+}
+
 func (c *controller) enable(w http.ResponseWriter, r *http.Request) {
 	if c.keyboard.Enable == nil {
 		http.NotFound(w, r)
 		return
 	}
 	c.keyboard.Enable()
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (c *controller) outputLanguage(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		Language translation.Language `json:"language"`
+	}
+	if !decode(w, r, &input) {
+		return
+	}
+	if !c.output.Select(input.Language) {
+		reply(w, http.StatusBadRequest, map[string]string{"error": "invalidOutputLanguage"})
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"os"
 	"runtime"
 	"unicode/utf16"
@@ -74,6 +75,14 @@ func typeText(text string) receiver.Delivery {
 	default:
 		return receiver.Uncertain
 	}
+}
+
+func captureWindowsFocus(_ context.Context) receiver.FocusGuard {
+	focus := foregroundFocus()
+	if focus == 0 {
+		return receiver.FocusGuard{}
+	}
+	return receiver.FocusGuard{Matches: func(context.Context) bool { return foregroundFocus() == focus }}
 }
 
 func unicodeInputs(text string) []input {

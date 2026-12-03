@@ -2,9 +2,16 @@ package localui
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
+	"strings"
 	"testing"
+
+	"syncvoice/internal/receiver"
+	"syncvoice/internal/translation"
 )
 
 func TestDesktopControlsRequireTheLocalOriginAndToken(t *testing.T) {
@@ -38,5 +45,103 @@ func TestDesktopControlsRequireTheLocalOriginAndToken(t *testing.T) {
 				t.Fatalf("controller shutdown = %v", closed)
 			}
 		})
+	}
+}
+
+func TestOutputLanguageDefaultsToOriginalAndRequiresDesktopAuthorization(t *testing.T) {
+	c := &controller{
+		address: "127.0.0.1:43125", token: "desktop-token",
+		keyboard: Keyboard{Status: func() KeyboardStatus { return KeyboardStatus{} }},
+	}
+	handler := c.routes()
+	send := func(method, path, token, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "http://"+c.address+path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, req)
+		return res
+	}
+	output := func() translation.Language {
+		res := send(http.MethodGet, "/api/state", c.token, "")
+		var state desktopState
+		if res.Code != http.StatusOK {
+			t.Fatalf("state: HTTP %d", res.Code)
+		}
+		if err := json.NewDecoder(res.Body).Decode(&state); err != nil {
+			t.Fatal(err)
+		}
+		if state.TranslationAddress != translation.LocalAddress {
+			t.Fatalf("LibreTranslate address = %q, want %q", state.TranslationAddress, translation.LocalAddress)
+		}
+		return state.OutputLanguage
+	}
+	if got := output(); got != translation.Original {
+		t.Fatalf("default output = %q", got)
+	}
+	for _, tc := range []struct {
+		token  string
+		body   string
+		status int
+		want   translation.Language
+	}{
+		{"", `{"language":"original"}`, http.StatusUnauthorized, translation.Original},
+		{c.token, `{"language":"ja"}`, http.StatusBadRequest, translation.Original},
+		{c.token, `{"language":"original"}`, http.StatusNoContent, translation.Original},
+	} {
+		res := send(http.MethodPost, "/api/output-language", tc.token, tc.body)
+		if res.Code != tc.status || output() != tc.want {
+			t.Fatalf("setting %s: HTTP %d and output %q", tc.body, res.Code, output())
+		}
+	}
+}
+
+func TestRenameRequiresTheDesktopTokenAndCurrentReceiver(t *testing.T) {
+	phone, err := receiver.Listen(netip.MustParseAddr("127.0.0.1"), "PC", nil, nil, receiver.SendOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer phone.Close()
+	pairing, _ := phone.NewPairing()
+	base, code, _ := strings.Cut(pairing, "#")
+	body := fmt.Sprintf(`{"code":%q,"token":%q}`, code, strings.Repeat("A", 32))
+	res, err := http.Post(base+"api/pair", "application/json", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("pair: HTTP %d", res.StatusCode)
+	}
+
+	c := &controller{address: "127.0.0.1:43125", token: "desktop-token", phone: phone, generation: 2}
+	handler := c.routes()
+	for _, tc := range []struct {
+		token      string
+		generation uint64
+		name       string
+		status     int
+	}{
+		{"", 2, "Máy khác", http.StatusUnauthorized},
+		{c.token, 1, "Máy cũ", http.StatusNotFound},
+		{c.token, 2, "", http.StatusBadRequest},
+		{c.token, 2, "Máy công việc", http.StatusNoContent},
+	} {
+		body := fmt.Sprintf(`{"id":1,"generation":%d,"name":%q}`, tc.generation, tc.name)
+		req := httptest.NewRequest(http.MethodPost, "http://"+c.address+"/api/rename", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+tc.token)
+		req.Header.Set("Content-Type", "application/json")
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, req)
+		if res.Code != tc.status {
+			t.Fatalf("rename: HTTP %d, want %d", res.Code, tc.status)
+		}
+		label := "Điện thoại (1)"
+		if tc.status == http.StatusNoContent {
+			label = tc.name
+		}
+		if got := phone.Devices()[0].Label; got != label {
+			t.Fatalf("device name = %q, want %q", got, label)
+		}
 	}
 }
