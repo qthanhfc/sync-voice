@@ -68,8 +68,154 @@ function Read-ExpectedText([string]$identity, [string]$expected) {
     return $null
 }
 
+function Get-YouTubeWatch([string]$address) {
+    if ($address -match '^((www|m)\.)?youtube\.com/') { $address = 'https://' + $address }
+    $url = $null
+    if (-not [Uri]::TryCreate($address, [UriKind]::Absolute, [ref]$url) -or $url.Scheme -ne 'https' -or
+        -not $url.IsDefaultPort -or $url.UserInfo -or $url.Host -notin @('www.youtube.com', 'youtube.com', 'm.youtube.com') -or
+        $url.AbsolutePath -cne '/watch') { return $null }
+    $video = [regex]::Match($url.Query, '[?&]v=([A-Za-z0-9_-]+)(?:&|$)')
+    $list = [regex]::Match($url.Query, '[?&]list=([A-Za-z0-9_-]+)(?:&|$)')
+    if (-not $video.Success -or -not $list.Success) { return $null }
+    $index = [regex]::Match($url.Query, '[?&]index=([0-9]+)(?:&|$)')
+    return @{video=$video.Groups[1].Value; list=$list.Groups[1].Value; index=$index.Groups[1].Value}
+}
+
+function Find-YouTubePlaylistLink($document, $watch, [string]$direction) {
+    $condition = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'wc-endpoint')
+    $previous = $null
+    $foundCurrent = $false
+    foreach ($entry in $document.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition)) {
+        if ($entry.Current.ControlType -ne [System.Windows.Automation.ControlType]::Hyperlink -or
+            $entry.Current.ClassName -cnotmatch '(?:^| )ytd-playlist-panel-video-renderer(?: |$)') { continue }
+        $value = $null
+        if (-not $entry.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$value)) { continue }
+        $link = Get-YouTubeWatch ([string]$value.Current.Value)
+        if ($null -eq $link -or $link.list -cne $watch.list) { continue }
+        if ($foundCurrent) { return $entry }
+        if ($link.video -ceq $watch.video -and (-not $watch.index -or $link.index -ceq $watch.index)) {
+            if ($direction -eq 'previous') { return $previous }
+            $foundCurrent = $true
+        }
+        $previous = $entry
+    }
+    return $null
+}
+
+function Invoke-YouTubePlaylist($request) {
+    if ($request.direction -notin @('previous', 'next')) { return @{status='unsupported'} }
+    $window = [IntPtr]([long]$request.window)
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+    if ($null -eq $root) { return @{status='unsupported'} }
+    $condition = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::ClassNameProperty, 'OmniboxViewViews')
+    $addressBar = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+    $value = $null
+    if ($null -eq $addressBar -or $addressBar.Current.ControlType -ne [System.Windows.Automation.ControlType]::Edit -or
+        -not $addressBar.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$value)) {
+        return @{status='unsupported'}
+    }
+    $address = [string]$value.Current.Value
+    $watch = Get-YouTubeWatch $address
+    if ($null -eq $watch) { return @{status='unsupported'} }
+
+    $scope = [System.Windows.Automation.TreeScope]::Descendants
+    $condition = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Document)
+    $document = $root.FindFirst($scope, $condition)
+    if ($null -eq $document) {
+        # Chromium may initialize its web accessibility tree on the first query.
+        Start-Sleep -Milliseconds 120
+        $document = $root.FindFirst($scope, $condition)
+    }
+    $documentValue = $null
+    if ($null -ne $document -and $document.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$documentValue)) {
+        $page = Get-YouTubeWatch ([string]$documentValue.Current.Value)
+        if ($null -ne $page -and $page.video -ceq $watch.video -and $page.list -ceq $watch.list) {
+            $target = $null
+            if ($request.direction -eq 'previous') {
+                # The player can expose Replay in the same place as Previous during navigation.
+                $target = Find-YouTubePlaylistLink $document $watch $request.direction
+            }
+            if ($null -eq $target) {
+                $key, $class = if ($request.direction -eq 'previous') { 'Shift+p', 'ytp-prev-button' } else { 'Shift+n', 'ytp-next-button' }
+                $condition = [System.Windows.Automation.PropertyCondition]::new(
+                    [System.Windows.Automation.AutomationElement]::AcceleratorKeyProperty, $key,
+                    [System.Windows.Automation.PropertyConditionFlags]::IgnoreCase)
+                $button = $document.FindFirst($scope, $condition)
+                if ($null -ne $button -and $button.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button -and
+                    ($button.Current.ClassName -csplit '\s+') -ccontains $class -and $button.Current.IsEnabled) {
+                    $target = $button
+                } elseif ($request.direction -eq 'next') {
+                    $target = Find-YouTubePlaylistLink $document $watch $request.direction
+                }
+            }
+            $invoke = $null
+            if ($null -ne $target -and $target.Current.IsEnabled -and
+                $target.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$invoke)) {
+                if (-not ('SyncVoice.MediaWindow' -as [type])) {
+                    Add-Type -Namespace SyncVoice -Name MediaWindow -MemberDefinition @'
+[DllImport("user32.dll")]
+public static extern IntPtr GetForegroundWindow();
+'@
+                }
+                if ([SyncVoice.MediaWindow]::GetForegroundWindow() -ne $window -or [string]$value.Current.Value -cne $address) {
+                    return @{status='playlist_blocked'}
+                }
+                $invoke.Invoke()
+                return @{status='playlist_invoked'}
+            }
+        }
+    }
+
+    $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
+    if ($null -eq $focused -or $focused.Current.ProcessId -ne $root.Current.ProcessId -or $focused.Current.IsPassword -or
+        [string]$value.Current.Value -cne $address -or $focused.Current.ControlType -in @(
+            [System.Windows.Automation.ControlType]::Edit, [System.Windows.Automation.ControlType]::ComboBox)) {
+        return @{status='playlist_blocked'}
+    }
+    $field = $null
+    if ($focused.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$field) -and
+        -not $field.Current.IsReadOnly) {
+        return @{status='playlist_blocked'}
+    }
+    return @{status='playlist_shortcut'}
+}
+
 function Invoke-Editor($request) {
     if ($request.command -eq 'ping') { return @{status='ready'} }
+    if ($request.command -eq 'youtube-playlist') { return Invoke-YouTubePlaylist $request }
+    if ($request.command -eq 'image-target') {
+        $element = [System.Windows.Automation.AutomationElement]::FocusedElement
+        if ($null -eq $element -or -not $element.Current.HasKeyboardFocus -or $element.Current.IsPassword -or
+            -not $element.Current.IsEnabled -or $element.Current.ControlType -ne [System.Windows.Automation.ControlType]::Edit) {
+            return @{status='unsupported'}
+        }
+        $pattern = $null
+        if ($element.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) {
+            if ($pattern.Current.IsReadOnly) { return @{status='unsupported'} }
+        } elseif ($element.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$pattern)) {
+            if ($pattern.DocumentRange.GetAttributeValue([System.Windows.Automation.TextPattern]::IsReadOnlyAttribute) -eq $true) {
+                return @{status='unsupported'}
+            }
+        } else {
+            return @{status='unsupported'}
+        }
+        $identity = $element.GetRuntimeId() -join ','
+        if (-not $identity) { return @{status='unsupported'} }
+        $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+        $parent = $element
+        for ($i = 0; $i -lt 24; $i++) {
+            $parent = $walker.GetParent($parent)
+            if ($null -eq $parent) { break }
+            if ($parent.Current.ControlType -eq [System.Windows.Automation.ControlType]::Document) {
+                $identity += '|' + ($parent.GetRuntimeId() -join ',') + '|' + $parent.Current.Name
+                break
+            }
+        }
+        return @{status='focused'; id=$identity}
+    }
     if ($request.command -eq 'capture') {
         $script:record = $null
         $before = Read-FocusedText

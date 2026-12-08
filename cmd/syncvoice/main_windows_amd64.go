@@ -17,6 +17,8 @@ import (
 	"github.com/skip2/go-qrcode"
 	"golang.org/x/sys/windows"
 
+	"syncvoice/internal/adblock"
+	"syncvoice/internal/imagestore"
 	"syncvoice/internal/locale"
 	"syncvoice/internal/localnet"
 	"syncvoice/internal/receiver"
@@ -33,34 +35,56 @@ func main() {
 }
 
 type desktop struct {
-	editor          *windowsEditTracker
-	name            string
-	english         bool
-	window          *walk.MainWindow
-	tray            *walk.NotifyIcon
-	pairAction      *walk.Action
-	renameAction    *walk.Action
-	stopAction      *walk.Action
-	startMenuAction *walk.Action
-	startupAction   *walk.Action
-	exitAction      *walk.Action
-	heading         *walk.Label
-	scanHint        *walk.Label
-	networkLabel    *walk.Label
-	privacyHint     *walk.Label
-	languageButton  *walk.PushButton
-	newCodeButton   *walk.PushButton
-	networkChoice   *walk.ComboBox
-	outputChoice    *walk.ComboBox
-	outputLabel     *walk.Label
-	outputHint      *walk.Label
-	output          translation.Settings
-	outputCodes     []translation.Language
-	updatingOutput  bool
-	status          *walk.Label
-	statusText      locale.Text
-	qrView          *walk.ImageView
-	qr              *walk.Bitmap
+	editor              *windowsEditTracker
+	images              *imagestore.Settings
+	filePaste           windowsFilePaste
+	trackpad            windowsTrackpad
+	mediaApps           *windowsMediaSettings
+	dnsFilter           *adblock.WindowsFilter
+	remembered          *receiver.RememberedPhones
+	rememberedError     error
+	rememberStartup     bool
+	stopAnnounce        context.CancelFunc
+	name                string
+	english             bool
+	window              *walk.MainWindow
+	tray                *walk.NotifyIcon
+	pairAction          *walk.Action
+	renameAction        *walk.Action
+	stopAction          *walk.Action
+	startMenuAction     *walk.Action
+	startupAction       *walk.Action
+	imageFolderAction   *walk.Action
+	imageFolderButton   *walk.PushButton
+	fileLocationAction  *walk.Action
+	mediaAppsAction     *walk.Action
+	dnsFilterAction     *walk.Action
+	rememberedAction    *walk.Action
+	mediaAppsButton     *walk.PushButton
+	recentFile          string
+	receivedHistory     receivedFileHistory
+	exitAction          *walk.Action
+	heading             *walk.Label
+	scanHint            *walk.Label
+	networkLabel        *walk.Label
+	securityButton      *walk.PushButton
+	useLocalCertificate bool
+	nextLifetime        time.Duration
+	languageButton      *walk.PushButton
+	newCodeButton       *walk.PushButton
+	networkChoice       *walk.ComboBox
+	outputChoice        *walk.ComboBox
+	outputLabel         *walk.Label
+	outputHint          *walk.Label
+	output              translation.Settings
+	outputCodes         []translation.Language
+	updatingOutput      bool
+	status              *walk.TextLabel
+	statusText          locale.Text
+	qrView              *walk.ImageView
+	qr                  *walk.Bitmap
+	updateView          windowsUpdateView
+	transfer            windowsTransferView
 
 	networks   []localnet.Candidate
 	refreshing bool
@@ -98,8 +122,20 @@ func run(background bool) error {
 	if err != nil || name == "" {
 		name = "Windows"
 	}
-	app := &desktop{name: name, editor: newWindowsEditTracker()}
+	defaultFolder := windowsImageFolder()
+	remembered, rememberedErr := receiver.OpenRememberedPhones()
+	app := &desktop{
+		nextLifetime: receiver.SessionLifetime,
+		name:         name, editor: newWindowsEditTracker(), images: imagestore.OpenSettings(defaultFolder),
+		mediaApps:  openWindowsMediaSettings(),
+		dnsFilter:  adblock.OpenWindowsFilter(),
+		remembered: remembered, rememberedError: rememberedErr,
+		rememberStartup: remembered != nil && remembered.NeverPaired(),
+	}
+	defer app.dnsFilter.Close()
+	app.filePaste.editor = app.editor
 	defer app.editor.Close()
+	defer app.trackpad.release()
 	if err := app.createWindow(icon); err != nil {
 		return err
 	}
@@ -122,6 +158,7 @@ func run(background bool) error {
 		return err
 	}
 	app.applyLanguage()
+	app.restoreReceivedHistory(defaultFolder)
 	if err := app.tray.SetVisible(true); err != nil {
 		return err
 	}
@@ -134,22 +171,33 @@ func run(background bool) error {
 		defer closeReopen()
 	}
 	if !background {
+		if app.hasRememberedPhones() && app.startupAction.Checked() {
+			if err := app.enableRememberedStartup(); err != nil {
+				app.setStatus("Không cập nhật được vị trí khởi động cùng Windows.",
+					"Could not update the location for Windows startup.")
+			}
+		}
 		app.openPairing()
+	} else {
+		app.restoreRememberedListener()
 	}
 	ctx, stopCatalog := context.WithCancel(context.Background())
 	defer stopCatalog()
 	go app.output.Watch(ctx, func() { app.onUI(app.refreshOutputChoices) })
+	app.checkForUpdates(ctx)
+	go app.watchDeliveries(ctx)
+	go app.watchRememberedNetworks(ctx)
 	app.window.Run()
 	return nil
 }
 
 func (d *desktop) createWindow(icon *walk.Icon) error {
-	return (declarative.MainWindow{
+	err := (declarative.MainWindow{
 		AssignTo: &d.window,
 		Title:    "SyncVoice",
 		Icon:     icon,
 		Visible:  false,
-		Size:     declarative.Size{Width: 430, Height: 580},
+		Size:     declarative.Size{Width: 460, Height: 640},
 		MinSize:  declarative.Size{Width: 400, Height: 540},
 		Font:     declarative.Font{Family: "Segoe UI", PointSize: 10},
 		Layout: declarative.VBox{
@@ -162,12 +210,14 @@ func (d *desktop) createWindow(icon *walk.Icon) error {
 				Children: []declarative.Widget{
 					declarative.Label{AssignTo: &d.heading, Font: declarative.Font{Family: "Segoe UI", PointSize: 16, Bold: true}},
 					declarative.HSpacer{},
+					declarative.PushButton{AssignTo: &d.mediaAppsButton, OnClicked: d.chooseMediaApps},
 					declarative.PushButton{AssignTo: &d.languageButton, OnClicked: func() {
 						d.english = !d.english
 						d.applyLanguage()
 					}},
 				},
 			},
+			d.updateWidgets(),
 			declarative.Label{AssignTo: &d.scanHint},
 			declarative.Label{AssignTo: &d.networkLabel},
 			declarative.ComboBox{AssignTo: &d.networkChoice, OnCurrentIndexChanged: func() {
@@ -176,14 +226,25 @@ func (d *desktop) createWindow(icon *walk.Icon) error {
 				}
 			}},
 			declarative.ImageView{AssignTo: &d.qrView, Mode: declarative.ImageViewModeShrink, StretchFactor: 1},
-			declarative.Label{AssignTo: &d.status},
+			d.transferWidgets(),
+			d.transferHistoryWidgets(),
+			declarative.TextLabel{AssignTo: &d.status, MinSize: declarative.Size{Width: 1}, NoPrefix: true},
 			declarative.Label{AssignTo: &d.outputLabel},
 			declarative.ComboBox{AssignTo: &d.outputChoice, OnCurrentIndexChanged: d.changeOutput},
 			declarative.Label{AssignTo: &d.outputHint},
-			declarative.Label{AssignTo: &d.privacyHint},
+			declarative.PushButton{AssignTo: &d.imageFolderButton, OnClicked: d.chooseImageFolder},
+			declarative.PushButton{AssignTo: &d.securityButton, OnClicked: d.securitySettings},
 			declarative.PushButton{AssignTo: &d.newCodeButton, OnClicked: d.reloadNetworks},
 		},
 	}).Create()
+	if err == nil {
+		d.transfer.surface.DropFiles().Attach(d.sendDroppedFiles)
+		d.transfer.title.DropFiles().Attach(d.sendDroppedFiles)
+		d.transfer.hint.DropFiles().Attach(d.sendDroppedFiles)
+		d.transfer.choose.DropFiles().Attach(d.sendDroppedFiles)
+		styleChooseFilesButton(d.transfer.surface.Handle(), d.transfer.choose.Handle())
+	}
+	return err
 }
 
 func (d *desktop) setupTray(icon *walk.Icon) error {
@@ -210,9 +271,26 @@ func (d *desktop) setupTray(icon *walk.Icon) error {
 	}
 	d.refreshStartupAction()
 	d.startupAction.Triggered().Attach(d.toggleStartup)
+	d.imageFolderAction = walk.NewAction()
+	d.imageFolderAction.Triggered().Attach(d.chooseImageFolder)
+	d.fileLocationAction = walk.NewAction()
+	d.fileLocationAction.Triggered().Attach(d.openRecentFileLocation)
+	d.fileLocationAction.SetEnabled(false)
+	d.mediaAppsAction = walk.NewAction()
+	d.mediaAppsAction.Triggered().Attach(d.chooseMediaApps)
+	d.dnsFilterAction = walk.NewAction()
+	d.dnsFilterAction.Triggered().Attach(func() { d.adBlockSettings(d.window) })
+	d.rememberedAction = walk.NewAction()
+	d.rememberedAction.Triggered().Attach(func() { d.manageRememberedPhones(d.window) })
 	d.exitAction = walk.NewAction()
-	d.exitAction.Triggered().Attach(func() { walk.App().Exit(0) })
-	for _, action := range []*walk.Action{d.pairAction, d.renameAction, d.stopAction, d.startMenuAction, d.startupAction, d.exitAction} {
+	d.exitAction.Triggered().Attach(func() {
+		if err := d.dnsFilter.Disable(uintptr(d.window.Handle())); err != nil {
+			walk.MsgBox(d.window, "SyncVoice", d.text("Chưa khôi phục được DNS cũ.\n", "The previous DNS settings could not be restored.\n")+err.Error(), walk.MsgBoxIconWarning)
+			return
+		}
+		walk.App().Exit(0)
+	})
+	for _, action := range []*walk.Action{d.pairAction, d.renameAction, d.stopAction, d.rememberedAction, d.imageFolderAction, d.fileLocationAction, d.mediaAppsAction, d.dnsFilterAction, d.startMenuAction, d.startupAction, d.exitAction} {
 		if err := d.tray.ContextMenu().Actions().Add(action); err != nil {
 			return err
 		}
@@ -255,6 +333,7 @@ func (d *desktop) updateTray() {
 	d.renameAction.SetEnabled(len(devices) > 0)
 	d.stopAction.SetEnabled(len(devices) > 0)
 	d.networkChoice.SetEnabled(len(devices) == 0 && len(d.networks) > 0)
+	d.renderPairingArea(devices)
 	if len(devices) > 0 {
 		d.tray.SetToolTip(fmt.Sprintf(d.text("SyncVoice · Thiết bị đã ghép đôi (%d)", "SyncVoice · Paired devices (%d)"), len(devices)))
 	} else {
@@ -267,14 +346,20 @@ func (d *desktop) disconnect(server *receiver.Server, deviceID uint64) {
 		return
 	}
 	server.Disconnect(deviceID)
-	if !server.HasDevices() && !d.window.Visible() {
-		d.closeServer()
+	if !server.HasDevices() {
+		if !d.window.Visible() && !d.hasRememberedPhones() {
+			d.closeServer()
+		} else if d.qr == nil {
+			d.reloadNetworks()
+		}
 	}
 	d.updateTray()
 }
 
 func (d *desktop) openPairing() {
-	d.reloadNetworks()
+	if d.qr == nil && (d.server == nil || !d.server.HasDevices()) {
+		d.reloadNetworks()
+	}
 	d.showWindow()
 }
 
@@ -314,6 +399,14 @@ func (d *desktop) reloadNetworks() {
 		return
 	}
 
+	if !selected.IsValid() {
+		selected = d.rememberedIP(networks)
+	}
+	d.setNetworks(networks, selected)
+	d.showQR()
+}
+
+func (d *desktop) setNetworks(networks []localnet.Candidate, selected netip.Addr) {
 	labels := make([]string, len(networks))
 	index := 0
 	for i, network := range networks {
@@ -328,7 +421,6 @@ func (d *desktop) reloadNetworks() {
 	d.networkChoice.SetEnabled(true)
 	d.networkChoice.SetCurrentIndex(index)
 	d.refreshing = false
-	d.showQR()
 }
 
 func (d *desktop) showQR() {
@@ -350,18 +442,11 @@ func (d *desktop) showQR() {
 		}
 		d.closeServer()
 	}
-	if d.server == nil {
-		server, err := receiver.Listen(ip, d.name, typeText, func(server *receiver.Server, expires time.Time) {
-			d.onUI(func() { d.onPaired(server, expires) })
-		}, receiver.SendOptions{SelectedOutput: d.output.Selected, CaptureFocus: captureWindowsFocus, TrackInsertion: d.editor.Insert})
-		if err != nil {
-			d.setStatus("Không mở được kết nối. Hãy chọn lại mạng.", "Could not open the connection. Select the network again.")
-			return
-		}
-		d.server, d.listenIP = server, ip
+	if d.server == nil && !d.startReceiver(d.networks[index]) {
+		return
 	}
 
-	address, expires := d.server.NewPairing()
+	address, expires := d.server.NewPairingFor(receiver.DefaultAccess, d.nextLifetime)
 	if address == "" {
 		d.qrError()
 		return
@@ -383,7 +468,7 @@ func (d *desktop) showQR() {
 	d.timer = time.AfterFunc(time.Until(expires), func() {
 		d.onUI(func() {
 			if d.expires.Equal(expires) {
-				d.setQR(nil)
+				d.clearQR()
 				d.setStatus("Mã QR đã hết hạn. Bấm Tạo mã mới.", "The QR code has expired. Click Create new code.")
 			}
 		})
@@ -405,17 +490,32 @@ func (d *desktop) setQR(image *walk.Bitmap) {
 		d.qr.Dispose()
 	}
 	d.qr = image
+	var devices []receiver.Device
+	if d.server != nil {
+		devices = d.server.Devices()
+	}
+	d.renderPairingArea(devices)
 }
 
 func (d *desktop) onPaired(server *receiver.Server, expires time.Time) {
 	if d.server != server {
 		return
 	}
-	d.updateTray()
-	if d.expires.Equal(expires) {
+	if d.expires.Equal(expires) || (expires.IsZero() && d.qr != nil && len(server.Devices()) == 1) {
+		if expires.IsZero() {
+			server.CancelPairing()
+		}
 		d.clearQR()
-		d.window.Hide()
+		d.setStatus("", "")
 	}
+	if d.rememberStartup && d.hasRememberedPhones() {
+		d.rememberStartup = false
+		if err := d.enableRememberedStartup(); err != nil {
+			d.setStatus("Đã ghi nhớ điện thoại. Bật Khởi động cùng Windows trong khay để nối lại sau khi mở máy.",
+				"Phone remembered. Enable Start with Windows in the tray for pairing after a restart.")
+		}
+	}
+	d.updateTray()
 }
 
 func (d *desktop) onUI(callback func()) {
@@ -442,19 +542,26 @@ func (d *desktop) clearQR() {
 func (d *desktop) cancelPairing() {
 	if d.server != nil {
 		d.server.CancelPairing()
-		if !d.server.HasDevices() {
+		if !d.server.HasDevices() && !d.hasRememberedPhones() {
 			d.closeServer()
 			return
+		}
+		if d.qr != nil {
+			d.setStatus("", "")
 		}
 	}
 	d.clearQR()
 }
 
 func (d *desktop) closeServer() {
-	d.clearQR()
+	if d.stopAnnounce != nil {
+		d.stopAnnounce()
+		d.stopAnnounce = nil
+	}
 	if d.server != nil {
 		d.server.Close()
 		d.server = nil
 	}
+	d.clearQR()
 	d.listenIP = netip.Addr{}
 }

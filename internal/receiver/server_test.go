@@ -21,6 +21,38 @@ var (
 	otherToken = strings.Repeat("B", base64.RawURLEncoding.EncodedLen(sessionBytes))
 )
 
+func TestScanOCRAllowsWASMOnlyInRecognitionWorker(t *testing.T) {
+	server := newServer(testAddress, "PC", nil, nil)
+	defer server.Close()
+	for _, url := range []string{"/", "/scanner-worker.js", scannerOCRPath + "worker.min.js"} {
+		result := request(server, "GET", url, "", "")
+		assertStatus(t, result, http.StatusOK)
+		policy := result.Header().Get("Content-Security-Policy")
+		wantWASM := url == scannerOCRPath+"worker.min.js"
+		if strings.Contains(policy, "'wasm-unsafe-eval'") != wantWASM || strings.Contains(policy, "'unsafe-eval'") {
+			t.Errorf("%s has unexpected CSP %q", url, policy)
+		}
+	}
+}
+
+func TestScreenAwakeVideoServesByteRanges(t *testing.T) {
+	server := newServer(testAddress, "PC", nil, nil)
+	defer server.Close()
+	page := request(server, "GET", "/", "", "")
+	if !strings.Contains(page.Header().Get("Content-Security-Policy"), "media-src 'self'") {
+		t.Fatal("phone page does not allow the local wake video")
+	}
+	req := httptest.NewRequest("GET", "http://"+testAddress+"/screen-awake.mp4", nil)
+	req.Header.Set("Range", "bytes=0-1")
+	result := httptest.NewRecorder()
+	server.ServeHTTP(result, req)
+	assertStatus(t, result, http.StatusPartialContent)
+	if result.Header().Get("Content-Type") != "video/mp4" ||
+		!strings.HasPrefix(result.Header().Get("Content-Range"), "bytes 0-1/") || result.Body.Len() != 2 {
+		t.Fatalf("unexpected video range response: %v, %d bytes", result.Header(), result.Body.Len())
+	}
+}
+
 func TestPairingExpiresAndCanBeClaimedByOnePhone(t *testing.T) {
 	var claimed int
 	server := newServer(testAddress, "Máy tính", nil, func(*Server, time.Time) { claimed++ })
@@ -247,7 +279,7 @@ func TestSendRequiresSessionAndPlainTextFromSameOrigin(t *testing.T) {
 
 func qrCode(t *testing.T, server *Server) string {
 	t.Helper()
-	address, expires := server.NewPairing()
+	address, expires := server.NewPairingFor(FullAccess, SessionLifetime)
 	link, err := url.Parse(address)
 	if err != nil || link.Host != testAddress || len(link.Fragment) != 22 || !expires.After(time.Now()) {
 		t.Fatal("invalid pairing URL or expiry")

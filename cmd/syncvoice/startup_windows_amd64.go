@@ -20,6 +20,7 @@ func (d *desktop) refreshStartupAction() {
 }
 
 func (d *desktop) toggleStartup() {
+	d.rememberStartup = false
 	enabled := d.startupAction.Checked()
 	var executable string
 	var err error
@@ -34,6 +35,15 @@ func (d *desktop) toggleStartup() {
 		walk.MsgBox(d.window, "SyncVoice", d.text("Không đổi được tùy chọn khởi động cùng Windows.",
 			"Could not change the Windows startup setting.")+"\n\n"+err.Error(), walk.MsgBoxOK|walk.MsgBoxIconError)
 	}
+}
+
+func (d *desktop) enableRememberedStartup() error {
+	executable, err := os.Executable()
+	if err == nil {
+		err = setStartupForUser(executable, true)
+	}
+	d.refreshStartupAction()
+	return err
 }
 
 func startupShortcutPath(flags uint32) (string, error) {

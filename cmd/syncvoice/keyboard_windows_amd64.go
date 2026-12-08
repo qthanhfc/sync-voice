@@ -61,20 +61,20 @@ func typeText(text string) receiver.Delivery {
 	if len(inputs) == 0 || foregroundFocus() != focus {
 		return receiver.NoFocus
 	}
-	inserted, _, _ := sendInput.Call(
-		uintptr(len(inputs)),
-		uintptr(unsafe.Pointer(&inputs[0])),
-		unsafe.Sizeof(inputs[0]),
-	)
-	runtime.KeepAlive(inputs)
-	switch inserted {
-	case uintptr(len(inputs)):
+	switch sendKeyboardInputs(inputs) {
+	case len(inputs):
 		return receiver.Sent
 	case 0:
 		return receiver.Blocked
 	default:
 		return receiver.Uncertain
 	}
+}
+
+func sendKeyboardInputs(inputs []input) int {
+	inserted, _, _ := sendInput.Call(uintptr(len(inputs)), uintptr(unsafe.Pointer(&inputs[0])), unsafe.Sizeof(inputs[0]))
+	runtime.KeepAlive(inputs)
+	return int(inserted)
 }
 
 func captureWindowsFocus(_ context.Context) receiver.FocusGuard {

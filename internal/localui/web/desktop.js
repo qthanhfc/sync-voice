@@ -13,14 +13,33 @@ const enable = document.querySelector("#enable");
 const quit = document.querySelector("#quit");
 const outputLanguage = document.querySelector("#output-language");
 const outputHint = document.querySelector("#output-hint");
+const imageFolderForm = document.querySelector("#image-folder-form");
+const imageFolder = document.querySelector("#image-folder");
+const imageFolderStatus = document.querySelector("#image-folder-status");
+const saveImageFolder = document.querySelector("#save-image-folder");
 const renameDialog = document.querySelector("#rename-dialog");
 const renameForm = document.querySelector("#rename-form");
 const deviceName = document.querySelector("#device-name");
 const renameError = document.querySelector("#rename-error");
 const cancelRename = document.querySelector("#cancel-rename");
 const saveName = document.querySelector("#save-name");
+const versionStatus = document.querySelector("#version-status");
+const updatePanel = document.querySelector("#update-panel");
+const updateMessage = document.querySelector("#update-message");
+const updateChanges = document.querySelector("#update-changes");
+const updateDownload = document.querySelector("#update-download");
 const language = pageLanguage({
   quit: ["Thoát", "Quit"],
+  updateTitle: ["Có phiên bản mới", "Update available"],
+  updateChanges: ["Xem thay đổi", "View changes"],
+  updateDownload: ["Tải cập nhật", "Download update"],
+  updateManual: ["Tải bản mới, thoát SyncVoice rồi thay bản cũ và mở lại.", "Download the update, quit SyncVoice, replace the old version and reopen it."],
+  updateAvailable: ["Đã có SyncVoice {version}.", "SyncVoice {version} is available."],
+  updateRunning: ["Đang dùng SyncVoice {version}.", "Running SyncVoice {version}."],
+  updateChecking: ["SyncVoice {version} · Đang kiểm tra phiên bản…", "SyncVoice {version} · Checking for updates…"],
+  updateCurrent: ["SyncVoice {version} · Chưa có bản cập nhật mới.", "SyncVoice {version} · No newer update available."],
+  updateUnavailable: ["SyncVoice {version} · Chưa kiểm tra được bản mới. Sẽ thử lại khi mở ứng dụng.", "SyncVoice {version} · Could not check for updates. Will retry next launch."],
+  updateDevelopment: ["SyncVoice · Bản phát triển", "SyncVoice · Development build"],
   connecting: ["Đang kết nối với SyncVoice…", "Connecting to SyncVoice…"],
   pairing: ["Ghép đôi điện thoại", "Pair a phone"],
   network: ["Mạng máy tính", "Computer network"],
@@ -35,7 +54,7 @@ const language = pageLanguage({
     "Kết nối máy tính vào mạng nội bộ rồi bấm Tạo mã QR.",
     "Connect this computer to your local network, then click Create QR code.",
   ],
-  privacy: ["Văn bản đi qua HTTP. Hãy dùng mạng riêng đáng tin cậy.", "Text is sent over HTTP. Use a private network you trust."],
+  privacy: ["Kết nối điện thoại và máy tính vào cùng mạng Wi-Fi hoặc mạng nội bộ tin cậy.", "Connect your phone and computer to the same trusted local network."],
   pairedPhones: ["Điện thoại đã ghép đôi", "Paired phones"],
   noPhones: ["Chưa có điện thoại nào.", "No phones paired."],
   typingHint: [
@@ -60,6 +79,10 @@ const language = pageLanguage({
   outputMissing: ["Nạp lại mô hình cho ngôn ngữ đã chọn.", "Reload the model for the selected language."],
   outputUnavailable: [" · Chưa sẵn sàng", " · Unavailable"],
   invalidOutputLanguage: ["Chọn một ngôn ngữ đầu ra đang có.", "Select an available output language."],
+  imageFolder: ["Thư mục nhận tệp", "Receiving folder"],
+  imageFolderPath: ["Đường dẫn thư mục trên máy tính", "Folder path on this computer"],
+  invalidImageFolder: ["Chọn đường dẫn tuyệt đối tới một thư mục đang có.", "Enter an absolute path to an existing folder."],
+  imageFolderSaved: ["Đã lưu thư mục nhận tệp.", "Receiving folder saved."],
   openPanel: [
     "Mở lại SyncVoice để vào bảng điều khiển. Nếu chạy từ Terminal, dùng địa chỉ SyncVoice in ra.",
     "Open SyncVoice again to access the control panel. If you launched it from Terminal, use the address it printed.",
@@ -74,6 +97,7 @@ const language = pageLanguage({
     "Connect this computer to your local network and create a new code.",
   ],
   networkChanged: ["Địa chỉ mạng đã đổi. Hãy chọn lại mạng.", "The network address has changed. Select the network again."],
+  siteTLSInvalid: ["Không đọc được cấu hình HTTPS của PC.", "The HTTPS configuration on this PC could not be read."],
   networkUnavailable: [
     "Không mở được kết nối LAN. Hãy chọn lại mạng.",
     "Could not open the local network connection. Select the network again.",
@@ -103,6 +127,8 @@ let refreshController;
 let currentState;
 let noticeKey = "connecting";
 let renameTarget;
+let imageFolderKey = "";
+let imageFolderShown;
 
 async function request(path, body, signal) {
   const headers = { Authorization: "Bearer " + token };
@@ -136,6 +162,7 @@ function showNotice(key) {
 
 function render(state) {
   currentState = state;
+  renderUpdate(state.update);
   const options = state.networks || [];
   const connected = state.devices || [];
   const networkKey = JSON.stringify(options);
@@ -155,7 +182,7 @@ function render(state) {
   qr.alt = language.text("qrAlt");
   help.textContent = language.text(state.qr ? "scanQR" : options.length ? "nextQR" : "connectNetwork");
 
-  const deviceKey = JSON.stringify([state.generation, language.english, connected]);
+  const deviceKey = JSON.stringify([state.generation, language.english, connected, state.access]);
   if (deviceKey !== devicesShown) {
     devicesShown = deviceKey;
     devices.replaceChildren(...connected.map(({ ID, Label, LabelEN }) => {
@@ -178,6 +205,14 @@ function render(state) {
       remove.setAttribute("aria-label", remove.textContent + " · " + label);
       remove.addEventListener("click", () => action("/api/disconnect", { id: ID }));
       actions.append(rename, remove);
+      if (state.access && state.access[ID] !== undefined) {
+        const scope = document.createElement("select");
+        scope.setAttribute("aria-label", (language.english ? "Phone permissions" : "Quyền điện thoại") + " · " + label);
+        for (const [value,vi,en] of [[0,"Tạm khóa","Paused"],[2,"Chỉ gửi tệp vào thư mục","Files to folder only"],[4,"Chỉ nhập liệu","Text input only"],[6,"Nhập liệu và gửi tệp","Text and files"]]) scope.append(new Option(language.english ? en : vi,String(value)));
+        scope.value = String(state.access[ID]);
+        scope.addEventListener("change",()=>action("/api/access",{id:ID,generation:state.generation,access:Number(scope.value)}));
+        actions.append(scope);
+      }
       item.append(name, actions);
       return item;
     }));
@@ -187,8 +222,33 @@ function render(state) {
   if (keyboard.textContent !== keyboardMessage) keyboard.textContent = keyboardMessage;
   enable.hidden = !state.canEnable || state.keyboard.ready;
   renderOutput(state);
+  if (imageFolderShown !== state.imageFolder) {
+    imageFolderShown = state.imageFolder;
+    imageFolder.value = state.imageFolder || "";
+  }
   controls.hidden = false;
   quit.disabled = false;
+}
+
+function renderUpdate(update) {
+  const messages = {
+    checking: "updateChecking", current: "updateCurrent", unavailable: "updateUnavailable",
+    development: "updateDevelopment", available: "updateRunning",
+  };
+  const key = messages[update?.state];
+  versionStatus.textContent = key ? language.text(key).replace("{version}", update.currentVersion) : "";
+  versionStatus.hidden = !key;
+  const available = update?.state === "available" && update.releaseUrl && update.downloadUrl;
+  updatePanel.hidden = !available;
+  if (available) {
+    updateMessage.textContent = language.text("updateAvailable").replace("{version}", update.latestVersion);
+    updateChanges.setAttribute("href", update.releaseUrl);
+    updateDownload.setAttribute("href", update.downloadUrl);
+  } else {
+    updateMessage.textContent = "";
+    updateChanges.removeAttribute("href");
+    updateDownload.removeAttribute("href");
+  }
 }
 
 function renderOutput(state) {
@@ -285,6 +345,22 @@ renameForm.addEventListener("submit", async (event) => {
   if (saved) renameDialog.close();
 });
 cancelRename.addEventListener("click", () => renameDialog.close());
+imageFolderForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (working) return;
+  saveImageFolder.disabled = true;
+  imageFolderKey = "";
+  imageFolderStatus.textContent = "";
+  const saved = await action("/api/image-folder", { path: imageFolder.value }, (key) => {
+    imageFolderKey = key;
+  });
+  if (saved) {
+    imageFolder.value = currentState.imageFolder;
+    imageFolderKey = "imageFolderSaved";
+  }
+  imageFolderStatus.textContent = errorText(imageFolderKey);
+  saveImageFolder.disabled = false;
+});
 pair.addEventListener("click", () => action("/api/pair", { ip: "" }));
 network.addEventListener("change", () => action("/api/pair", { ip: network.value }));
 enable.addEventListener("click", () => action("/api/enable"));
@@ -296,6 +372,7 @@ outputLanguage.addEventListener("change", async () => {
 quit.addEventListener("click", () => action("/api/quit"));
 language.onChange(() => {
   showNotice(noticeKey);
+  imageFolderStatus.textContent = imageFolderKey ? errorText(imageFolderKey) : "";
   if (currentState && !stopped) render(currentState);
 });
 

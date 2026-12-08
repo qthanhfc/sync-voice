@@ -62,9 +62,13 @@ func (r *recentInsertion) info() recentInfo {
 func (s *Server) recentText(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	session := s.sessions[bearerToken(r)]
+	session := s.sessionLocked(bearerToken(r))
 	if session == nil {
 		writeJSON(w, http.StatusUnauthorized, errorInfo{"pair_required"})
+		return
+	}
+	if !session.access.Has(UseInput) {
+		writeJSON(w, http.StatusForbidden, errorInfo{"permission_denied"})
 		return
 	}
 	if s.recent == nil || s.recent.state != &session.sendState {
@@ -105,9 +109,13 @@ func (s *Server) editRecent(w http.ResponseWriter, r *http.Request) {
 	digest := sha256.Sum256(payload)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	session := s.sessions[bearerToken(r)]
+	session := s.sessionLocked(bearerToken(r))
 	if session == nil {
 		writeJSON(w, http.StatusUnauthorized, errorInfo{"pair_required"})
+		return
+	}
+	if !session.access.Has(UseInput) {
+		writeJSON(w, http.StatusForbidden, errorInfo{"permission_denied"})
 		return
 	}
 	current := s.recent

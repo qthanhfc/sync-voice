@@ -1,7 +1,8 @@
 param(
     [string]$AndroidSdk = $env:ANDROID_HOME,
     [string]$Jdk = $env:JAVA_HOME,
-    [string]$BuildToolsVersion = '36.1.0'
+    [string]$BuildToolsVersion = '36.1.0',
+    [string]$OutputDirectory
 )
 
 $ErrorActionPreference = 'Stop'
@@ -28,7 +29,8 @@ foreach ($file in @($androidJar, $aapt2, $zipalign, $d8, $apksigner)) {
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $source = Join-Path $root 'mobile/android'
 $cache = (New-Item -ItemType Directory -Path (Join-Path $root '.build/android') -Force).FullName
-$output = (New-Item -ItemType Directory -Path (Join-Path $root 'dist') -Force).FullName
+if (!$OutputDirectory) { $OutputDirectory = Join-Path $root 'dist' }
+$output = (New-Item -ItemType Directory -Path $OutputDirectory -Force).FullName
 $scratch = (New-Item -ItemType Directory -Path (Join-Path $cache ([guid]::NewGuid().ToString('N')))).FullName
 try {
     $generated = (New-Item -ItemType Directory -Path (Join-Path $scratch 'generated')).FullName

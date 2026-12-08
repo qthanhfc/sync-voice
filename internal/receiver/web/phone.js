@@ -4,8 +4,10 @@ const draft = document.querySelector("#draft");
 const sendButton = document.querySelector("#send");
 const reconnectButton = document.querySelector("#reconnect");
 const connection = document.querySelector("#connection");
+const rememberedHint = document.querySelector("#remembered-hint");
 const message = document.querySelector("#message");
 const cleanupEnabled = document.querySelector("#cleanup-enabled");
+const cleanupSettings = document.querySelector("#cleanup-settings");
 const vocabularyReview = document.querySelector("#vocabulary-review");
 const vocabularyPreview = document.querySelector("#vocabulary-preview");
 const vocabularyLimit = document.querySelector("#vocabulary-limit");
@@ -32,13 +34,22 @@ const appleMobile = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
 shareAndroid.hidden = appleMobile;
 shareIPhone.hidden = !appleMobile && /Android/i.test(navigator.userAgent);
 const language = pageLanguage({
+  ...imageWords,
+  ...scannerWords,
+  ...inboxWords,
+  ...trackpadWords,
+  ...mediaWords,
+  ...phoneNavigationWords,
+  screenAwake: ["Giữ màn hình sáng", "Keep screen awake"],
+  screenAwakeTap: ["Chạm vào trang để giữ màn hình sáng.", "Tap the page to keep the screen awake."],
+  screenAwakeUnavailable: ["Trình duyệt chưa thể giữ màn hình sáng trong phiên này.", "The browser could not keep the screen awake in this session."],
   connecting: ["Đang kết nối…", "Connecting…"],
   connected: ["Đã kết nối", "Connected"],
   reconnect: ["Thử kết nối lại", "Reconnect"],
   content: ["Nội dung", "Text"],
   dictation: [
-    "Chạm ô bên dưới, rồi bật micro trên bàn phím để đọc.",
-    "Tap the box below, then use the microphone on your keyboard to dictate.",
+    "Chạm micro trên bàn phím để đọc. Nếu bàn phím chưa mở, chạm ô Nội dung.",
+    "Tap the keyboard microphone to dictate. If the keyboard is hidden, tap the text box.",
   ],
   target: [
     "Đặt con trỏ vào ô bạn muốn nhập trên máy tính trước khi gửi.",
@@ -87,6 +98,9 @@ const language = pageLanguage({
   ],
   offline: ["Chưa liên lạc được với máy tính. Kiểm tra Wi-Fi.", "Could not reach your computer. Check your Wi-Fi."],
   disconnected: ["Đã ngắt kết nối. Quét mã QR mới trên máy tính.", "Disconnected. Scan a new QR code from your computer."],
+  resumeRequired: ["PC đã ngắt kết nối. Bấm Thử kết nối lại khi bạn muốn nối lại.", "The PC disconnected this phone. Tap Reconnect when you want to reconnect."],
+  bookmarkHint: ["Đã ghi nhớ điện thoại. Lưu trang này làm dấu trang để mở lại lần sau.", "Phone remembered. Bookmark this page so you can open it again."],
+  inputDenied: ["Quyền nhập liệu của điện thoại đã tắt trên PC. Bản nháp vẫn ở đây.", "Input access was turned off on the PC. Your draft is still here."],
   sessionLost: [
     "Phiên đã ngắt khi đang gửi. Hãy kiểm tra ô trên máy tính trước khi gửi lại.",
     "The session ended during a send. Check the destination field before sending again.",
@@ -168,6 +182,8 @@ let quickEdit = null;
 let restoredReference = null;
 let pending = restoreDraft();
 let connected = false;
+let awaitingReconnect = false;
+let showBookmarkHint = false;
 let connectionCheck = null;
 let sending = false;
 let composing = false;
@@ -178,9 +194,43 @@ let shareStatusKey = "";
 let vocabularyUndo = null;
 let vocabularyStatusKey = "";
 let vocabularyStatusLine = 0;
+const images = imageTransfer({
+  language,
+  token: () => token,
+  unauthorized() {
+    forgetSession();
+    showConnection("disconnected", "error");
+  },
+  refreshSession: connect,
+});
+const scanner = documentScanner({
+  language, addDocument: images.addDocument, request, copyFieldSelection,
+  unauthorized() { forgetSession(); showConnection("disconnected", "error"); },
+});
+const trackpad = trackpadController({
+  language, token: () => token,
+  unauthorized() { forgetSession(); showConnection("disconnected", "error"); },
+});
+const media = phoneMedia({
+  language, request, token: () => token,
+  unauthorized() { forgetSession(); showConnection("disconnected", "error"); },
+});
+const navigation = phoneNavigation({ language, trackpad, media });
+keepPhoneScreenAwake({ language, appleMobile });
+const inbox = phoneInbox({
+  language,
+  unauthorized() {
+    forgetSession();
+    showConnection("disconnected", "error");
+  },
+  received() {
+    if (!draft.value.trim() && !sending && !composing && !pending && !quickEdit?.locked()) navigation.showInbox();
+  },
+});
 vocabularyEntries.value = storedVocabulary();
 let vocabularyRules = parseVocabulary(vocabularyEntries.value).rules;
-cleanupEnabled.checked = storedCleanupEnabled();
+// Keep the saved choice for later, but do not clean speech while its UI is hidden.
+cleanupEnabled.checked = !cleanupSettings.hidden && storedCleanupEnabled();
 quickEdit = quickEditController({
   english: () => language.english,
   token: () => token,
@@ -225,7 +275,7 @@ function changeCleanup() {
 
 function draftSuggestion() {
   const corrected = suggestVocabulary(draft.value, vocabularyRules).text;
-  return cleanupEnabled.checked ? cleanSpeechText(corrected) : corrected;
+  return !cleanupSettings.hidden && cleanupEnabled.checked ? cleanSpeechText(corrected) : corrected;
 }
 
 function storedVocabulary() {
@@ -366,17 +416,21 @@ function saveDraft() {
 }
 
 function newToken() {
-  // getRandomValues is available on the local HTTP page as well as HTTPS.
   const bytes = crypto.getRandomValues(new Uint8Array(24));
   return btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_");
 }
 
 function renderForm() {
   draft.readOnly = sending || quickEdit?.locked() || (pending !== null && messageKey !== "translationFailed");
-  sendButton.disabled = !connected || sending || composing || quickEdit?.locked() || !draft.value.trim();
+  sendButton.disabled = !connected || sessionDetails?.input === false || sending || composing || quickEdit?.locked() || !draft.value.trim();
   sendButton.textContent = language.text(sending ? "sending" : pending ? "retry" : "send");
   reconnectButton.disabled = connectionCheck !== null;
-  shareSetup.hidden = !connected;
+  shareSetup.hidden = !connected || sessionDetails?.input === false;
+  media.update(connected, Boolean(sessionDetails?.media));
+  navigation.update({
+    connected, images: sessionDetails?.images || sessionDetails?.documents,
+    inbox: sessionDetails?.inbox, trackpad: sessionDetails?.trackpad,
+  });
   renderVocabulary();
   quickEdit?.render();
 }
@@ -386,8 +440,11 @@ function renderConnection() {
   if (connectionKey === "connected" && sessionDetails) {
     const device = (language.english && sessionDetails.deviceEn) || sessionDetails.device;
     text += " · " + sessionDetails.name + " · " + device;
+    if (sessionDetails.input === false) text += language.english ? " · PC input disabled" : " · PC chưa cấp quyền nhập liệu";
   }
   if (connection.textContent !== text) connection.textContent = text;
+  rememberedHint.hidden = !(connectionKey === "connected" && showBookmarkHint);
+  if (!rememberedHint.hidden) rememberedHint.textContent = language.text("bookmarkHint");
 }
 
 function showConnection(key, state, retry = false) {
@@ -405,6 +462,10 @@ function showMessage(key, state = "") {
 
 function forgetSession() {
   connected = false;
+  inbox.update("");
+  images.disconnect();
+  scanner.update(0);
+  trackpad.disconnect();
   saveToken("");
   quickEdit?.disconnect();
   shareSettings.hidden = true;
@@ -420,14 +481,16 @@ function forgetSession() {
 }
 
 async function request(path, payload, controller = new AbortController()) {
-  const timeout = setTimeout(() => controller.abort(), path === "/api/send" || path === "/api/recent/edit" ? 25000 : 5000);
+  const sendingText = path === "/api/send" || path === "/api/recent/edit" || path.startsWith("/api/scan-text/");
+  const timeout = setTimeout(() => controller.abort(), sendingText ? 25000 : 5000);
   const headers = {};
+  const textBody = typeof payload === "string";
   if (token) headers.Authorization = "Bearer " + token;
-  if (payload) headers["Content-Type"] = "application/json";
+  if (payload) headers["Content-Type"] = textBody ? "text/plain; charset=utf-8" : "application/json";
   try {
     const response = await fetch(path, {
       method: payload ? "POST" : "GET",
-      body: payload ? JSON.stringify(payload) : undefined,
+      body: textBody ? payload : payload ? JSON.stringify(payload) : undefined,
       headers,
       cache: "no-store",
       credentials: "omit",
@@ -465,38 +528,67 @@ async function prepareShare() {
   }
 }
 
+async function copyFieldSelection(input, start = 0, end = input.value.length) {
+  input.focus();
+  if (start === 0 && end === input.value.length) input.select();
+  else input.setSelectionRange(start, end);
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(input.value.slice(start, end));
+      return true;
+    }
+  } catch {
+    // Leave the selection available for the browser's copy command.
+  }
+  try {
+    return document.execCommand?.("copy") === true;
+  } catch {
+    return false;
+  }
+}
+
 for (const button of document.querySelectorAll("[data-copy]")) {
   button.addEventListener("click", async () => {
     const input = document.getElementById(button.dataset.copy);
-    input.focus();
-    input.select();
-    try {
-      if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(input.value);
-      else if (!document.execCommand("copy")) throw new Error("Copy unavailable");
-      showShareStatus("shareCopied");
-    } catch {
-      showShareStatus("shareSelect");
-    }
+    showShareStatus(await copyFieldSelection(input) ? "shareCopied" : "shareSelect");
   });
 }
 
-async function connect() {
-  if (connectionCheck || sending) return;
+async function connect(interactive = false) {
+  if (connectionCheck || sending || (awaitingReconnect && !interactive)) return;
   const check = new AbortController();
   connectionCheck = check;
   renderForm();
   try {
     const code = location.hash.slice(1);
+    const hasCode = /^[A-Za-z0-9_-]{22}$/.test(code);
     let result = token ? await request("/api/session", undefined, check) : null;
     if (connectionCheck !== check) return;
     if (!result || result.status === 401) {
       forgetSession();
-      if (!/^[A-Za-z0-9_-]{22}$/.test(code)) {
-        showConnection("pairRequired", "");
-        return;
+      if (hasCode) {
+        const rememberKey = rememberedPhone.pairingKey();
+        saveToken(newToken());
+        result = await request("/api/pair", rememberKey ? { code, token, rememberKey } : { code, token }, check);
+        if (result.status === 410 && rememberKey) {
+          saveToken("");
+          const retry = await rememberedPhone.reconnect(request, interactive, check);
+          if (retry?.status === 200) result = retry;
+          if (retry?.status === 401 && retry.data.error === "device_unknown") rememberedPhone.clear();
+        }
+      } else {
+        result = await rememberedPhone.reconnect(request, interactive, check);
+        if (result?.status === 409 && result.data.error === "resume_required") {
+          awaitingReconnect = true;
+          showConnection("resumeRequired", "", true);
+          return;
+        }
+        if (result?.status === 401 && result.data.error === "device_unknown") rememberedPhone.clear();
+        if (!result || result.status === 401 || result.status === 404) {
+          showConnection("pairRequired", "");
+          return;
+        }
       }
-      saveToken(newToken());
-      result = await request("/api/pair", { code, token }, check);
     }
 
     if (result.status === 410) {
@@ -505,12 +597,26 @@ async function connect() {
       return;
     }
     if (result.status !== 200) throw new Error("Connection check failed");
+    if (connectionCheck !== check) return;
+    if (typeof result.data.token === "string") saveToken(result.data.token);
+    if (!token) throw new Error("Missing session token");
 
+    const firstConnection = !connected;
     connected = true;
+    awaitingReconnect = false;
+    if (hasCode) showBookmarkHint = result.data.remembered === true;
     nextSequence = result.data.next;
     sessionDetails = result.data;
+    images.update(sessionDetails.images, sessionDetails.documents);
+    scanner.update(sessionDetails.documents?.maxBytes, sessionDetails.scanText);
+    trackpad.update(sessionDetails.trackpad);
     showConnection("connected", "ready");
     if (code) history.replaceState(null, "", "/");
+    // The main input is ready as soon as pairing succeeds. Optional recent-text
+    // inspection must not delay focus or enablement of the send button.
+    renderForm();
+    inbox.update(sessionDetails.inbox ? token : "");
+    if (firstConnection && sessionDetails.input === false && sessionDetails.inbox) navigation.showInbox();
     await quickEdit.refresh();
   } catch {
     if (connectionCheck === check) {
@@ -541,6 +647,12 @@ async function send() {
     if (status === 401) {
       forgetSession();
       showConnection("disconnected", "error");
+      return;
+    }
+    if (status === 403) {
+      pending = null;
+      sessionDetails.input = false;
+      showMessage("inputDenied", "error");
       return;
     }
     if (status === 400) {
@@ -603,14 +715,14 @@ vocabularyUndoButton.addEventListener("click", undoVocabulary);
 vocabularySave.addEventListener("click", saveVocabulary);
 cleanupEnabled.addEventListener("change", changeCleanup);
 sharePrepare.addEventListener("click", prepareShare);
-reconnectButton.addEventListener("click", connect);
-window.addEventListener("online", connect);
-window.addEventListener("hashchange", connect);
+reconnectButton.addEventListener("click", () => connect(true));
+window.addEventListener("online", () => connect());
+window.addEventListener("hashchange", () => connect(true));
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) connect();
 });
 setInterval(() => {
-  if (!document.hidden && connected) connect();
+  if (!document.hidden && !awaitingReconnect && (connected || rememberedPhone.available())) connect();
 }, 8000);
 language.onChange(() => {
   renderForm();
@@ -621,4 +733,4 @@ language.onChange(() => {
 });
 renderConnection();
 if (pending) showMessage("unconfirmed", "error");
-connect();
+connect(true);

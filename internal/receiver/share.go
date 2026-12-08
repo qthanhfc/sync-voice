@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"net/http"
 	"strconv"
+	"time"
 )
 
 type shareSession struct {
@@ -24,9 +25,13 @@ type shareResult struct {
 func (s *Server) makeShareLink(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	phone := s.sessions[bearerToken(r)]
+	phone := s.sessionLocked(bearerToken(r))
 	if phone == nil {
 		writeJSON(w, http.StatusUnauthorized, errorInfo{"pair_required"})
+		return
+	}
+	if !phone.access.Has(UseInput) {
+		writeJSON(w, http.StatusForbidden, errorInfo{"permission_denied"})
 		return
 	}
 	if phone.share == nil {
@@ -36,18 +41,33 @@ func (s *Server) makeShareLink(w http.ResponseWriter, r *http.Request) {
 		phone.share = &shareSession{token: token}
 		s.shares[token] = phone
 	}
-	base := "http://" + s.address
+	base := s.origin
+	if s.numeric != "" && r.Host == s.numeric {
+		base = "http://" + s.numeric
+	}
+	android := base
+	if s.numeric != "" {
+		android = "http://" + s.numeric
+	}
 	writeJSON(w, http.StatusOK, map[string]string{
 		"url":           base + "/api/share",
 		"authorization": "Bearer " + phone.share.token,
-		"link":          base + "/#" + phone.share.token,
+		"link":          android + "/#" + phone.share.token,
 	})
+}
+
+func (s *Server) activeShareLocked(token string) *phoneSession {
+	phone := s.shares[token]
+	if phone == nil || !phone.access.Has(UseInput) || !time.Now().Before(phone.expires) {
+		return nil
+	}
+	return phone
 }
 
 func (s *Server) shareInfo(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	phone := s.shares[bearerToken(r)]
+	phone := s.activeShareLocked(bearerToken(r))
 	if phone == nil {
 		writeShareResult(w, http.StatusUnauthorized, "pair_required", "")
 		return
@@ -65,7 +85,7 @@ func (s *Server) shareText(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	phone := s.shares[bearerToken(r)]
+	phone := s.activeShareLocked(bearerToken(r))
 	if phone == nil {
 		writeShareResult(w, http.StatusUnauthorized, "pair_required", "")
 		return

@@ -5,7 +5,6 @@ import (
 	"context"
 	_ "embed"
 	"encoding/base64"
-	"encoding/binary"
 	"encoding/json"
 	"io"
 	"os"
@@ -15,7 +14,6 @@ import (
 	"sync"
 	"syscall"
 	"time"
-	"unicode/utf16"
 	"unsafe"
 
 	"syncvoice/internal/receiver"
@@ -69,13 +67,10 @@ func (t *windowsEditTracker) start() bool {
 	if t.closed {
 		return false
 	}
-	units := utf16.Encode([]rune(windowsEditorScript))
-	encoded := make([]byte, len(units)*2)
-	for i, unit := range units {
-		binary.LittleEndian.PutUint16(encoded[i*2:], unit)
-	}
 	program := filepath.Join(os.Getenv("WINDIR"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
-	command := exec.Command(program, "-NoLogo", "-NoProfile", "-NonInteractive", "-MTA", "-EncodedCommand", base64.StdEncoding.EncodeToString(encoded))
+	// Load the embedded script over stdin to stay within Windows' command line limit.
+	const bootstrap = `& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::ReadLine()))))`
+	command := exec.Command(program, "-NoLogo", "-NoProfile", "-NonInteractive", "-MTA", "-Command", bootstrap)
 	command.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
 	command.Stderr = io.Discard
 	input, err := command.StdinPipe()
@@ -94,6 +89,11 @@ func (t *windowsEditTracker) start() bool {
 	}
 	replies := make(chan editorReply, 1)
 	t.command, t.input, t.replies = command, input, replies
+	go func() {
+		if _, err := io.WriteString(input, base64.StdEncoding.EncodeToString([]byte(windowsEditorScript))+"\n"); err != nil {
+			input.Close()
+		}
+	}()
 	go func() {
 		defer close(replies)
 		defer command.Wait()
@@ -136,6 +136,16 @@ func (t *windowsEditTracker) request(request map[string]any) editorReply {
 	}
 	t.stop()
 	return editorReply{Status: "unsupported"}
+}
+
+func (t *windowsEditTracker) focusedImageEditor() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	reply := t.request(map[string]any{"command": "image-target"})
+	if reply.Status != "focused" {
+		return ""
+	}
+	return reply.ID
 }
 
 func (t *windowsEditTracker) Insert(text string) (receiver.Delivery, *receiver.InsertionEditor) {

@@ -18,6 +18,7 @@ func (d *desktop) text(vi, en string) string {
 func (d *desktop) setStatus(vi, en string) {
 	d.statusText = locale.Text{Vi: vi, En: en}
 	d.status.SetText(d.statusText.In(d.english))
+	d.status.SetVisible(vi != "" || en != "")
 	d.outputLabel.SetText(d.text("Ngôn ngữ đầu ra", "Output language"))
 	d.refreshOutputChoices()
 }
@@ -65,18 +66,25 @@ func (d *desktop) refreshOutputChoices() {
 }
 
 func (d *desktop) applyLanguage() {
+	d.renderUpdate()
 	d.languageButton.SetText(d.text("English", "Tiếng Việt"))
-	d.heading.SetText(d.text("Ghép đôi điện thoại", "Pair a phone"))
-	d.scanHint.SetText(d.text("Dùng camera điện thoại quét mã QR.", "Scan the QR code with your phone camera."))
+	d.scanHint.SetText(d.text("Quét QR bằng camera để mở Safari.", "Scan the QR with your camera to open Safari."))
 	d.networkLabel.SetText(d.text("Mạng PC đang dùng", "Computer network"))
-	d.privacyHint.SetText(d.text("Văn bản đi qua HTTP. Hãy dùng mạng riêng.", "Text is sent over HTTP. Use a private network."))
-	d.newCodeButton.SetText(d.text("Tạo mã mới", "Create new code"))
+	d.securityButton.SetText(d.text("Cài đặt kết nối…", "Connection settings…"))
 	d.status.SetText(d.statusText.In(d.english))
-	d.pairAction.SetText(d.text("Ghép đôi", "Pair"))
+	d.status.SetVisible(d.statusText.In(d.english) != "")
+	d.pairAction.SetText(d.text("Mở SyncVoice", "Open SyncVoice"))
 	d.renameAction.SetText(d.text("Đổi tên điện thoại", "Rename phone"))
 	d.stopAction.SetText(d.text("Ngắt kết nối", "Disconnect"))
 	d.startMenuAction.SetText(d.text("Thêm vào menu Start", "Add to Start menu"))
 	d.startupAction.SetText(d.text("Khởi động cùng Windows", "Start with Windows"))
+	d.imageFolderAction.SetText(d.text("Chọn thư mục nhận tệp…", "Choose receiving folder…"))
+	d.fileLocationAction.SetText(d.text("Mở vị trí tệp vừa nhận", "Show most recent file in Explorer"))
+	d.mediaAppsAction.SetText(d.text("Ứng dụng trong tab Media…", "Apps in the Media tab…"))
+	d.dnsFilterAction.SetText(d.text("Chặn quảng cáo…", "Block ads…"))
+	d.rememberedAction.SetText(d.text("Điện thoại đã ghi nhớ…", "Remembered phones…"))
+	d.mediaAppsButton.SetText(d.text("Ứng dụng Media", "Media apps"))
+	d.updateImageFolderLabel()
 	d.exitAction.SetText(d.text("Thoát", "Quit"))
 	d.updateTray()
 }

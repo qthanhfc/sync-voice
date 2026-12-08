@@ -1,0 +1,107 @@
+# SyncVoice advanced setup
+
+[Hướng dẫn tiếng Việt](../README.md) · [English user guide](README.en.md)
+
+## Linux desktop setup
+
+Choose the Linux **x64** or **ARM64** archive for your processor and extract it. Open Terminal in that folder from the desktop session where you want to type.
+
+On **X11**, install `xdotool` from your distribution's package manager. On **Wayland**, install `wtype` and use a compositor with the virtual keyboard protocol. If your Wayland session lacks that protocol, use an X11 session if your distribution provides one. Install `xdg-utils` if you want SyncVoice to open your browser automatically. [xdotool](https://github.com/jordansissel/xdotool) · [wtype](https://github.com/atx/wtype)
+
+```sh
+chmod +x ./syncvoice
+./syncvoice
+```
+
+SyncVoice opens a control panel in your desktop browser. If the browser did not open, paste the full `127.0.0.1` address from Terminal into your browser, including the part after `#`. The control panel shows whether the keyboard helper is ready. Choose **Create QR code** to pair a phone or **Quit** to end the current sessions.
+
+## Optional workflows
+
+### Correct dictionary terms
+
+On your phone, open **Settings → Vietnamese–English vocabulary**. Enter one correction per line, such as `type script => TypeScript`, and save. SyncVoice shows suggestions before you send. Tap **Apply suggestions** if the text looks right. Clear the list and save to turn off suggestions. The dictionary is saved for the current SyncVoice address in that browser.
+
+### Translate before typing
+
+By default, **Output language** is set to **Original**. To add output languages, run LibreTranslate on the same computer at `127.0.0.1:5700`. This Docker example loads English and Vietnamese.
+
+```sh
+docker run --rm -p 127.0.0.1:5700:5000 -e LT_LOAD_ONLY=en,vi -v syncvoice-libretranslate-models:/home/libretranslate/.local libretranslate/libretranslate:v1.9.6
+```
+
+When the models are ready, choose a language under **Output language** in the Windows window or desktop control panel. To load Japanese as well, stop the existing container, use `LT_LOAD_ONLY=en,vi,ja` with the same volume, and set `LT_UPDATE_MODELS=true` for the model update. If the typing target changes while translating, click the intended field again and use **Retry** on your phone. [LibreTranslate setup](https://docs.libretranslate.com/guides/installation/)
+
+### Share selected text from another app
+
+On a paired phone, open **Settings → Set up sending from other apps → Show connection details**. Use these values for the current session and keep the link and authorization value private.
+
+**Android.** Install the [Android companion APK](#build-the-android-companion), copy the connection link from the paired page, and save it in the companion. Select text in an Android app and choose **Send to SyncVoice** from the selection or Share menu. Before sending, click the destination field on the computer.
+
+**iPhone.** The paired page shows the URL, authorization value, and steps for building a shortcut. Create a shortcut called **Send to SyncVoice** and enable **Show in Share Sheet** for **Text** input. Add these actions in order.
+
+1. Add two **Text** actions. Put the SyncVoice URL in one and the full authorization value, including `Bearer`, in the other.
+2. Add **Get Contents of URL** with the first value as the URL. Choose `POST` and set the `Authorization` header to the second value. In the JSON body, set the text field `text` to **Shortcut Input**.
+3. Read `message` or `messageEn` from the result using **Get Dictionary Value** and display it with **Show Notification**.
+4. Read `receipt` from the same result. If it has a value, send a second `POST` to the same URL with the same header and the JSON text field `confirm` set to that receipt.
+
+To use the shortcut, click the destination field on your computer, then select text on the phone and choose **Share → Send to SyncVoice**. After the PC reconnects and issues a new session, update the two Text values using fresh connection details. [Share a shortcut from another app](https://support.apple.com/guide/shortcuts/run-a-shortcut-from-another-app-apd163eb9f95/ios) · [Make an API request in Shortcuts](https://support.apple.com/guide/shortcuts/apd58d46713f/ios)
+
+### Manage Windows connections and files
+
+- Use **Connection settings** to set the next QR session to one, eight, or 24 hours. Remembered phones can request a new session. Each QR code is single-use and expires after two minutes.
+- Use **Optional HTTPS setup** if you already have a certificate and name that the phone trusts. To return to trusted-LAN HTTP, choose **Use local network QR** if shown.
+- Rename a connected device with **Rename phone** in the tray. Windows can send to several selected phones at once.
+- Use **Received file storage** in **Connection settings** to choose how the Windows app handles incoming files. **Show most recent file in Explorer** opens the last saved file's location.
+- Photos sent from the phone support JPEG and PNG up to 20 MiB each. Supported documents are PDF, DOCX, XLSX, PPTX, CSV, TXT, and Markdown up to 50 MiB each. PC-to-phone sending allows 20 files per batch and up to 50 MiB per file.
+- To open SyncVoice from Windows Search, right-click its tray icon and choose **Add to Start menu**. If you move the executable, run it from the new location and refresh that shortcut.
+
+On macOS and Linux, the browser control panel can pair phones and receive photos and documents into a folder. Windows also provides the transfer history, PC-to-phone sending, attachment controls, and phone-based mouse and media controls described in the user guide.
+
+## Build from source
+
+Install Git and Go 1.26 or later. On Windows, use an x64 Go toolchain and PowerShell 7.4 or later. The first build downloads the Go dependencies. [Git](https://git-scm.com/install/) · [Go](https://go.dev/doc/install) · [PowerShell](https://learn.microsoft.com/en-us/powershell/scripting/install/installing-powershell-on-windows)
+
+```sh
+git clone https://github.com/qthanhfc/sync-voice.git SyncVoice
+cd SyncVoice
+```
+
+### Build the Windows release
+
+From the repository directory, run the script with the version label you want in the app.
+
+```powershell
+pwsh -File scripts/build.ps1 -Version v0.8.2
+```
+
+The script prints the path to `dist/v0.8.2/SyncVoice.exe` and builds `SyncVoice-v0.8.2-windows-x64.zip` with a SHA-256 checksum. The version label identifies the build. The source comes from your current checkout.
+
+### Build on macOS or Linux
+
+```sh
+CGO_ENABLED=0 go build -trimpath -o syncvoice ./cmd/syncvoice
+./syncvoice
+```
+
+On macOS, grant Accessibility access to the app the system lists. On Linux, use the [desktop setup](#linux-desktop-setup) for your display server. To verify typing, put the caret in a local text editor, pair your phone, and send a test sentence.
+
+### Build the Android companion
+
+Install JDK 17, Android SDK Platform 36, and Android SDK Build-Tools 36.1.0. Use PowerShell 7.4 or later. [Android SDK Manager](https://developer.android.com/tools/sdkmanager)
+
+```powershell
+pwsh -File scripts/build-android.ps1
+```
+
+If needed, supply `-AndroidSdk` and `-Jdk` paths. The result is `dist/SyncVoice-Android-debug.apk`. Keep the signing key under `.build/android/` if you want to update a previous local build of the companion.
+
+### Run tests and package a release
+
+Run the Go and phone-page checks from the repository directory.
+
+```sh
+go test ./...
+node internal/receiver/web/phone.test.mjs
+```
+
+The Windows build script also accepts `-Target macos-x64`, `-Target macos-arm64`, `-Target linux-x64`, or `-Target linux-arm64` to produce ZIPs and checksums. macOS packages contain a Finder-launchable app. GitHub Actions runs tests and builds the release targets when a version tag is pushed.

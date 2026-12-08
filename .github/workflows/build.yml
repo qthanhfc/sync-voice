@@ -26,11 +26,19 @@ jobs:
           go-version: '1.27.4'
       - run: go test ./...
       - run: go vet ./...
+      - run: go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
+      - run: govulncheck ./...
+      - run: node internal/localui/web/desktop.test.mjs
       - run: node internal/receiver/web/phone.test.mjs
+      - run: node internal/receiver/web/images.test.mjs
+      - run: node internal/receiver/web/scanner.test.mjs
+      - run: node internal/receiver/web/trackpad.test.mjs
       - run: node internal/receiver/web/vocabulary.test.mjs
       - run: node internal/receiver/web/cleanup.test.mjs
       - run: node internal/receiver/web/quickedit.test.mjs
-      - run: pwsh -File scripts/build.ps1
+      - run: pwsh -File scripts/build.ps1 -Version v0.0.0-ci
+        if: runner.os == 'Windows'
+      - run: govulncheck -mode=binary ./dist/v0.0.0-ci/SyncVoice.exe
         if: runner.os == 'Windows'
 
   release:
@@ -46,12 +54,17 @@ jobs:
       - uses: actions/setup-go@v7.1.0
         with:
           go-version: '1.27.4'
+      - run: go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $targets = 'windows-x64', 'macos-x64', 'macos-arm64', 'linux-x64', 'linux-arm64'
           $assets = foreach ($target in $targets) {
             ./scripts/build.ps1 -Version $env:GITHUB_REF_NAME -Target $target | Out-Host
+            if ($target -eq 'windows-x64') {
+              govulncheck -mode=binary "dist/$env:GITHUB_REF_NAME/SyncVoice.exe"
+              if ($LASTEXITCODE -ne 0) { throw 'Windows binary vulnerability check failed' }
+            }
             $archive = "dist/SyncVoice-$env:GITHUB_REF_NAME-$target.zip"
             $archive
             "$archive.sha256"

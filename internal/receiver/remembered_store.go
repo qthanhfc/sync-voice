@@ -1,0 +1,221 @@
+package receiver
+
+import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+)
+
+// RememberedPhone holds the device's public key. The browser keeps the
+// corresponding signing key, even when its current session is cleared.
+type RememberedPhone struct {
+	Key      string        `json:"key"`
+	Label    string        `json:"label"`
+	LabelEN  string        `json:"labelEn,omitempty"`
+	Access   Access        `json:"access"`
+	Lifetime time.Duration `json:"lifetime"`
+}
+
+func (p RememberedPhone) Name(english bool) string {
+	return Device{Label: p.Label, LabelEN: p.LabelEN}.Name(english)
+}
+
+type rememberedState struct {
+	Host    string            `json:"host"`
+	UseIP   bool              `json:"useIP,omitempty"`
+	Network string            `json:"network,omitempty"`
+	Number  uint64            `json:"number,omitempty"`
+	Phones  []RememberedPhone `json:"phones"`
+}
+
+type RememberedPhones struct {
+	mu    sync.Mutex
+	path  string
+	state rememberedState
+}
+
+func OpenRememberedPhones() (*RememberedPhones, error) {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return nil, err
+	}
+	return openRememberedPhones(filepath.Join(dir, "SyncVoice", "remembered-phones.json"))
+}
+
+func openRememberedPhones(path string) (*RememberedPhones, error) {
+	store := &RememberedPhones{path: path}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		var random [8]byte
+		rand.Read(random[:])
+		store.state.Host = "syncvoice-" + hex.EncodeToString(random[:]) + ".local"
+		return store, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err = json.Unmarshal(data, &store.state); err != nil {
+		return nil, err
+	}
+	id := strings.TrimSuffix(strings.TrimPrefix(store.state.Host, "syncvoice-"), ".local")
+	unique, err := hex.DecodeString(id)
+	if err != nil || len(unique) != 8 || store.state.Host != "syncvoice-"+hex.EncodeToString(unique)+".local" {
+		return nil, errors.New("invalid remembered SyncVoice hostname")
+	}
+	keys := make(map[string]bool)
+	for _, phone := range store.state.Phones {
+		if _, ok := rememberedPublicKey(phone.Key); !ok || keys[phone.Key] || phone.Label == "" ||
+			phone.Access&^FullAccess != 0 || phone.Lifetime <= 0 || phone.Lifetime > 24*time.Hour {
+			return nil, errors.New("invalid remembered phone settings")
+		}
+		keys[phone.Key] = true
+	}
+	return store, nil
+}
+
+func (s *RememberedPhones) Endpoint() (host string, useIP bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.state.Host, s.state.UseIP
+}
+
+func (s *RememberedPhones) Network() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.state.Network
+}
+
+func (s *RememberedPhones) SetUseIP(useIP bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state.UseIP == useIP {
+		return nil
+	}
+	next := s.state
+	next.UseIP = useIP
+	return s.save(next)
+}
+
+func (s *RememberedPhones) HasPhones() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.state.Phones) > 0
+}
+
+func (s *RememberedPhones) NeverPaired() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.state.Number == 0
+}
+
+func (s *RememberedPhones) Phones() []RememberedPhone {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.state.Phones)
+}
+
+func (s *RememberedPhones) phone(key string) (RememberedPhone, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, phone := range s.state.Phones {
+		if phone.Key == key {
+			return phone, true
+		}
+	}
+	return RememberedPhone{}, false
+}
+
+func (s *RememberedPhones) remember(key, userAgent, network string, access Access, lifetime time.Duration) (RememberedPhone, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := s.state
+	next.Network = network
+	next.Phones = slices.Clone(s.state.Phones)
+	for i, phone := range next.Phones {
+		if phone.Key == key {
+			if phone.Access == access && phone.Lifetime == lifetime && next.Network == s.state.Network {
+				return phone, nil
+			}
+			phone.Access, phone.Lifetime = access, lifetime
+			next.Phones[i] = phone
+			return phone, s.save(next)
+		}
+	}
+	next.Number++
+	device := pairedDevice(userAgent, next.Number)
+	phone := RememberedPhone{Key: key, Label: device.Label, LabelEN: device.LabelEN, Access: access, Lifetime: lifetime}
+	next.Phones = append(next.Phones, phone)
+	return phone, s.save(next)
+}
+
+func (s *RememberedPhones) rename(key, name string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := s.state
+	next.Phones = slices.Clone(s.state.Phones)
+	for i := range next.Phones {
+		if next.Phones[i].Key == key {
+			next.Phones[i].Label, next.Phones[i].LabelEN = name, ""
+			return s.save(next)
+		}
+	}
+	return ErrDeviceNotFound
+}
+
+// Forget updates the on-disk store. While the receiver is running, use
+// Server.ForgetPhone so the same operation also revokes active sessions.
+func (s *RememberedPhones) Forget(key string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	index := slices.IndexFunc(s.state.Phones, func(phone RememberedPhone) bool { return phone.Key == key })
+	if index < 0 {
+		return ErrDeviceNotFound
+	}
+	next := s.state
+	next.Phones = slices.Delete(slices.Clone(next.Phones), index, index+1)
+	return s.save(next)
+}
+
+func (s *RememberedPhones) save(next rememberedState) error {
+	dir := filepath.Dir(s.path)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	file, err := os.CreateTemp(dir, ".remembered-phones-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	err = json.NewEncoder(file).Encode(next)
+	if err == nil {
+		err = file.Sync()
+	}
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	if err := os.Rename(file.Name(), s.path); err != nil {
+		return err
+	}
+	s.state = next
+	return nil
+}
+
+func rememberedPublicKey(value string) (ed25519.PublicKey, bool) {
+	if len(value) != base64.RawURLEncoding.EncodedLen(ed25519.PublicKeySize) {
+		return nil, false
+	}
+	key, err := base64.RawURLEncoding.Strict().DecodeString(value)
+	return key, err == nil && len(key) == ed25519.PublicKeySize
+}

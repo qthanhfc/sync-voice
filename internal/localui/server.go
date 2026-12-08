@@ -21,10 +21,12 @@ import (
 
 	"github.com/skip2/go-qrcode"
 
+	"syncvoice/internal/imagestore"
 	"syncvoice/internal/locale"
 	"syncvoice/internal/localnet"
 	"syncvoice/internal/receiver"
 	"syncvoice/internal/translation"
+	"syncvoice/internal/updates"
 )
 
 type Keyboard struct {
@@ -47,6 +49,8 @@ type controller struct {
 	discover func() ([]localnet.Candidate, error)
 	stop     context.CancelFunc
 	output   translation.Settings
+	images   *imagestore.Settings
+	update   updates.Status
 
 	mu         sync.Mutex
 	networks   []localnet.Candidate
@@ -72,8 +76,11 @@ func Run(ctx context.Context, name string, keyboard Keyboard, openBrowser func(s
 	desk := &controller{
 		address: listener.Addr().String(), name: name, token: rand.Text(),
 		keyboard: keyboard, discover: localnet.Candidates, stop: stop,
+		images: imagestore.OpenSettings(imagestore.DefaultFolder()),
+		update: updates.Initial(),
 	}
 	go desk.output.Watch(ctx, nil)
+	go desk.checkForUpdates(ctx)
 	defer desk.close()
 	// A missing network at startup can be fixed from the control page.
 	_ = desk.newPairing("")
@@ -107,6 +114,16 @@ func Run(ctx context.Context, name string, keyboard Keyboard, openBrowser func(s
 	}
 }
 
+func (c *controller) checkForUpdates(ctx context.Context) {
+	status := updates.Check(ctx)
+	if ctx.Err() != nil {
+		return
+	}
+	c.mu.Lock()
+	c.update = status
+	c.mu.Unlock()
+}
+
 func (c *controller) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", asset("index.html", "text/html; charset=utf-8"))
@@ -117,7 +134,9 @@ func (c *controller) routes() http.Handler {
 	mux.HandleFunc("POST /api/pair", c.authorize(c.pair))
 	mux.HandleFunc("POST /api/disconnect", c.authorize(c.disconnect))
 	mux.HandleFunc("POST /api/rename", c.authorize(c.rename))
+	mux.HandleFunc("POST /api/access", c.authorize(c.changeAccess))
 	mux.HandleFunc("POST /api/output-language", c.authorize(c.outputLanguage))
+	mux.HandleFunc("POST /api/image-folder", c.authorize(c.imageFolder))
 	mux.HandleFunc("POST /api/enable", c.authorize(c.enable))
 	mux.HandleFunc("POST /api/quit", c.authorize(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
@@ -157,6 +176,7 @@ type networkOption struct {
 }
 
 type desktopState struct {
+	Access             map[uint64]receiver.Access   `json:"access,omitempty"`
 	Networks           []networkOption              `json:"networks"`
 	Selected           string                       `json:"selected"`
 	Devices            []receiver.Device            `json:"devices"`
@@ -168,6 +188,8 @@ type desktopState struct {
 	OutputOptions      []translation.LanguageOption `json:"outputOptions"`
 	TranslationOnline  bool                         `json:"translationOnline"`
 	TranslationAddress string                       `json:"translationAddress"`
+	ImageFolder        string                       `json:"imageFolder,omitempty"`
+	Update             updates.Status               `json:"update"`
 }
 
 func (c *controller) state(w http.ResponseWriter, _ *http.Request) {
@@ -178,12 +200,23 @@ func (c *controller) state(w http.ResponseWriter, _ *http.Request) {
 		TranslationAddress: translation.LocalAddress,
 	}
 	c.mu.Lock()
+	result.Update = c.update
+	if c.images != nil {
+		result.ImageFolder = c.images.Folder().Path
+	}
 	for _, nic := range c.networks {
 		ip := nic.IP.String()
 		result.Networks = append(result.Networks, networkOption{IP: ip, Label: nic.Name + " · " + ip})
 	}
 	if c.phone != nil {
 		result.Devices = c.phone.Devices()
+		result.Access = make(map[uint64]receiver.Access, len(result.Devices))
+		for _, d := range result.Devices {
+			v, _, ok := c.phone.DeviceAccess(d.ID)
+			if ok {
+				result.Access[d.ID] = v
+			}
+		}
 		result.Generation = c.generation
 		result.Selected = c.selected.String()
 	}
@@ -252,8 +285,22 @@ func (c *controller) newPairing(requested string) error {
 		c.phone, c.qr, c.expires = nil, "", time.Time{}
 	}
 	if c.phone == nil {
+		var images receiver.ImageOptions
+		if c.images != nil {
+			images.Folder = c.images.Folder
+		}
+		site, err := receiver.ReadSiteTLS()
+		if err != nil {
+			return errors.New("siteTLSInvalid")
+		}
+		var siteTLS *receiver.SiteTLS
+		if site.Enabled() {
+			siteTLS = &site
+		}
 		phone, err := receiver.Listen(selected, c.name, c.keyboard.Type, c.paired, receiver.SendOptions{
-			SelectedOutput: c.output.Selected, CaptureFocus: c.keyboard.CaptureFocus,
+			SiteTLS:        siteTLS,
+			SelectedOutput: c.output.Selected, CaptureFocus: c.keyboard.CaptureFocus, Images: images,
+			Documents: receiver.DocumentOptions{Folder: images.Folder},
 		})
 		if err != nil {
 			return errors.New("networkUnavailable")
@@ -300,6 +347,27 @@ func (c *controller) disconnect(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func (c *controller) changeAccess(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		ID, Generation uint64
+		Access         receiver.Access
+	}
+	if !decode(w, r, &input) {
+		return
+	}
+	if input.Access&^(receiver.UseInput|receiver.SendFiles) != 0 {
+		reply(w, 400, map[string]string{"error": "invalidAccess"})
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.phone == nil || c.generation != input.Generation || c.phone.SetDeviceAccess(input.ID, input.Access) != nil {
+		reply(w, 404, map[string]string{"error": "deviceMissing"})
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (c *controller) rename(w http.ResponseWriter, r *http.Request) {
 	var input struct {
 		ID         uint64 `json:"id"`
@@ -343,6 +411,20 @@ func (c *controller) outputLanguage(w http.ResponseWriter, r *http.Request) {
 	}
 	if !c.output.Select(input.Language) {
 		reply(w, http.StatusBadRequest, map[string]string{"error": "invalidOutputLanguage"})
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (c *controller) imageFolder(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		Path string `json:"path"`
+	}
+	if !decode(w, r, &input) {
+		return
+	}
+	if c.images == nil || c.images.Select(input.Path) != nil {
+		reply(w, http.StatusBadRequest, map[string]string{"error": "invalidImageFolder"})
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

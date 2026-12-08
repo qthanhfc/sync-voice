@@ -1,0 +1,154 @@
+package receiver
+
+import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestRememberedPhoneReusesItsIdentityAfterRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "remembered.json")
+	store, err := openRememberedPhones(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, _ := store.Endpoint()
+	pub, secret, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := base64.RawURLEncoding.EncodeToString(pub)
+	server := newServer(testAddress, "PC", nil, nil)
+	defer server.Close()
+	server.options.Remembered = store
+	server.options.RememberedInterface = "Wi-Fi"
+	pair := func(code string) *httptest.ResponseRecorder {
+		body := fmt.Sprintf(`{"code":%q,"token":%q,"rememberKey":%q}`, code, phoneToken, key)
+		return request(server, "POST", "/api/pair", "", body, "Mobile iPhone Safari")
+	}
+	start := func(s *Server, interactive bool) *httptest.ResponseRecorder {
+		body := fmt.Sprintf(`{"key":%q,"interactive":%t}`, key, interactive)
+		return request(s, "POST", "/api/remember/challenge", "", body)
+	}
+	sign := func(nonce string, secret ed25519.PrivateKey) string {
+		signature := ed25519.Sign(secret, []byte(rememberContext+nonce))
+		return fmt.Sprintf(`{"challenge":%q,"signature":%q}`, nonce, base64.RawURLEncoding.EncodeToString(signature))
+	}
+	challenge := func(s *Server, interactive bool) string {
+		response := start(s, interactive)
+		assertStatus(t, response, http.StatusOK)
+		return decodeJSON[map[string]string](t, response)["challenge"]
+	}
+	connect := func(s *Server, body string) *httptest.ResponseRecorder {
+		return request(s, "POST", "/api/remember/connect", "", body, "Mobile iPhone Safari")
+	}
+
+	assertStatus(t, start(server, true), http.StatusUnauthorized)
+	assertStatus(t, pair(strings.Repeat("X", 22)), http.StatusGone)
+	if store.HasPhones() {
+		t.Fatal("invalid QR enrolled a phone")
+	}
+	first := pair(qrCode(t, server))
+	assertStatus(t, first, http.StatusOK)
+	if !decodeJSON[sessionInfo](t, first).Remembered {
+		t.Fatal("QR did not create a durable phone")
+	}
+	if err = server.RenameDevice(server.Devices()[0].ID, "iPhone nhà"); err != nil {
+		t.Fatal(err)
+	}
+	server.Close()
+	reopened, err := openRememberedPhones(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved, _ := reopened.Endpoint(); saved != host {
+		t.Fatal("the bookmark changed after restart")
+	}
+	if reopened.Network() != "Wi-Fi" {
+		t.Fatal("the paired network interface was not kept")
+	}
+	next := newServer(testAddress, "PC", nil, nil)
+	defer next.Close()
+	next.options.Remembered = reopened
+	assertStatus(t, request(next, "GET", "/api/session", phoneToken, ""), http.StatusUnauthorized)
+
+	_, wrongSecret, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertStatus(t, connect(next, sign(challenge(next, true), wrongSecret)), http.StatusUnauthorized)
+	expired := challenge(next, true)
+	proof := next.proofs[expired]
+	proof.until = time.Now().Add(-time.Second)
+	next.proofs[expired] = proof
+	assertStatus(t, connect(next, sign(expired, secret)), http.StatusUnauthorized)
+
+	signed := sign(challenge(next, true), secret)
+	response := connect(next, signed)
+	assertStatus(t, response, http.StatusOK)
+	session := decodeJSON[sessionInfo](t, response)
+	if session.Token == "" || session.Token == phoneToken || session.Device != "iPhone nhà" || !session.Remembered {
+		t.Fatalf("unexpected renewed session %+v", session)
+	}
+	assertStatus(t, connect(next, signed), http.StatusUnauthorized)
+	otherTab := connect(next, sign(challenge(next, true), secret))
+	assertStatus(t, otherTab, http.StatusOK)
+	if decodeJSON[sessionInfo](t, otherTab).Token != session.Token || len(next.Devices()) != 1 {
+		t.Fatal("a second tab created a duplicate device")
+	}
+
+	next.Disconnect(next.Devices()[0].ID)
+	assertStatus(t, start(next, false), http.StatusConflict)
+	assertStatus(t, request(next, "GET", "/api/session", session.Token, ""), http.StatusUnauthorized)
+	resumed := connect(next, sign(challenge(next, true), secret))
+	assertStatus(t, resumed, http.StatusOK)
+	active := decodeJSON[sessionInfo](t, resumed)
+	outstanding := sign(challenge(next, false), secret)
+	if err := next.ForgetPhone(key); err != nil {
+		t.Fatal(err)
+	}
+	assertStatus(t, request(next, "GET", "/api/session", active.Token, ""), http.StatusUnauthorized)
+	assertStatus(t, connect(next, outstanding), http.StatusUnauthorized)
+	assertStatus(t, start(next, true), http.StatusUnauthorized)
+	forgotten, err := openRememberedPhones(path)
+	if err != nil || forgotten.HasPhones() {
+		t.Fatal("forgotten phone remained on disk", err)
+	}
+}
+
+func TestLANHostnameKeepsTheNumericAndroidShareLink(t *testing.T) {
+	s := newServer("syncvoice-example.local:47745", "PC", nil, nil)
+	s.numeric = "192.168.1.12:47745"
+	defer s.Close()
+	address, _ := s.NewPairing()
+	_, code, _ := strings.Cut(address, "#")
+	send := func(host, origin, route, token, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest("POST", "http://"+host+route, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", "http://"+origin)
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		out := httptest.NewRecorder()
+		s.ServeHTTP(out, req)
+		return out
+	}
+	assertStatus(t, send(s.address, s.numeric, "/api/pair", "", "{}"), http.StatusForbidden)
+	assertStatus(t, send("other.example", "other.example", "/api/pair", "", "{}"), http.StatusMisdirectedRequest)
+	body := fmt.Sprintf(`{"code":%q,"token":%q}`, code, phoneToken)
+	assertStatus(t, send(s.address, s.address, "/api/pair", "", body), http.StatusOK)
+	res := send(s.address, s.address, "/api/share/link", phoneToken, "{}")
+	assertStatus(t, res, http.StatusOK)
+	shared := decodeJSON[map[string]string](t, res)
+	if shared["url"] != s.origin+"/api/share" || !strings.HasPrefix(shared["link"], "http://"+s.numeric+"/#svs_") {
+		t.Fatal("the Android link should use an address the existing Android app accepts")
+	}
+}

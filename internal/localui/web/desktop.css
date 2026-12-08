@@ -24,6 +24,8 @@ header, .network-row, li, .actions {
 header, li { justify-content: space-between; }
 .actions { flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .output-row { margin-top: 12px; }
+#image-folder-form .network-row { margin-top: 6px; }
+#image-folder-status:empty { display: none; }
 
 h1 {
   margin: 0;
@@ -44,11 +46,12 @@ section {
 p { margin: 9px 0; line-height: 1.45; }
 #notice:empty { display: none; }
 #notice { color: #963f2d; }
+#update-panel { border-color: #60a68e; background: #f1faf5; }
 .hint { color: #3c5a52; font-size: 14px; }
 
 label { font-size: 14px; font-weight: 650; }
 
-select, input, button {
+select, input, button, a.button {
   min-height: 40px;
   border-radius: 8px;
   padding: 6px 10px;
@@ -63,7 +66,7 @@ select, input {
   color: inherit;
 }
 
-button {
+button, a.button {
   border: 0;
   color: #fff;
   background: #12614c;
@@ -71,7 +74,8 @@ button {
   cursor: pointer;
 }
 
-button.secondary { color: #12614c; background: #e2eeea; }
+a.button { display: inline-flex; align-items: center; text-decoration: none; }
+button.secondary, a.button.secondary { color: #12614c; background: #e2eeea; }
 button:disabled { opacity: 0.55; cursor: default; }
 
 #qr {

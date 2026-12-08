@@ -16,6 +16,7 @@ function quickEditController(options) {
   const undo = byID("recent-undo");
   const update = byID("recent-update");
   const retry = byID("recent-retry");
+  const recovery = byID("recent-recovery");
   const storageKey = "syncvoice-recent";
   const operationKey = "syncvoice-recent-operation";
   const words = {
@@ -108,6 +109,7 @@ function quickEditController(options) {
     update.hidden = !reference;
     update.disabled = !editable || !options.connected() || !recent?.editable || !sameReference(reference) || !options.draft().trim() || options.draft().length > 2000;
     retry.hidden = pending === null;
+    recovery.hidden = pending === null;
     retry.disabled = busy || !options.connected();
     status.textContent = text(message || (pending ? "waiting" : ""));
   }

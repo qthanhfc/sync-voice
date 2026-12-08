@@ -1,8 +1,11 @@
 param(
     [ValidatePattern('^v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$')]
-    [string]$Version = 'v0.8.1',
+    [string]$Version = 'v0.8.2',
     [ValidateSet('windows-x64', 'macos-x64', 'macos-arm64', 'linux-x64', 'linux-arm64')]
     [string]$Target = 'windows-x64',
+    [ValidatePattern('^[0-9a-fA-F]{40}$')]
+    [string]$SigningThumbprint,
+    [uri]$TimestampServer,
     [string]$Go = 'go'
 )
 
@@ -46,6 +49,7 @@ try {
         $buildDir = "$buildDir/$Target"
         $linkFlags = '-s -w'
     }
+    $linkFlags += " -X syncvoice/internal/updates.Version=$Version"
     New-Item -ItemType Directory -Path $buildDir -Force | Out-Null
     $executable = "$buildDir/$fileName"
     $package = $executable
@@ -58,6 +62,14 @@ try {
             Set-Content -LiteralPath "$package/Contents/Info.plist" -Encoding utf8
     }
     & $Go build -trimpath -buildvcs=false -ldflags $linkFlags -o $executable ./cmd/syncvoice
+
+    if ($SigningThumbprint -and $goOS -eq 'windows') {
+        $certificate = Get-Item -LiteralPath "Cert:\CurrentUser\My\$SigningThumbprint" -ErrorAction Stop
+        $sign = @{ FilePath = $executable; Certificate = $certificate; HashAlgorithm = 'SHA256' }
+        if ($TimestampServer) { $sign.TimestampServer = $TimestampServer.AbsoluteUri }
+        $signature = Set-AuthenticodeSignature @sign
+        if ($signature.Status -ne 'Valid') { throw "Windows signature verification failed: $($signature.Status)" }
+    }
 
     $notices = "$buildDir/THIRD-PARTY-NOTICES.txt"
     $goRoot = & $Go env GOROOT
@@ -86,16 +98,65 @@ try {
             ''
         }
     }
-    ($content + $vendorNotices) | Set-Content -LiteralPath $notices -Encoding utf8
+    $scannerNotices = @(
+        '=== pdf-lib 1.17.1 / LICENSE.md ==='
+        (Get-Content -LiteralPath 'internal/receiver/web/vendor/pdf-lib-1.17.1/LICENSE.md' -Raw)
+        ''
+    )
+    $hashNotices = @(
+        '=== js-sha256 0.11.1 / LICENSE.txt ==='
+        (Get-Content -LiteralPath 'internal/receiver/web/vendor/js-sha256-0.11.1/LICENSE.txt' -Raw)
+        ''
+    )
+    $dnsNotice = Get-Content -LiteralPath 'internal/adblock/ADAWAY-NOTICE.txt' -Raw
+    $signingNotice = @(
+        '=== TweetNaCl.js 1.0.3 / LICENSE ==='
+        (Get-Content -LiteralPath 'internal/receiver/web/vendor/tweetnacl-1.0.3/LICENSE' -Raw)
+        ''
+    )
+    $ocrNotices = foreach ($file in Get-ChildItem -LiteralPath 'internal/receiver/web/vendor/tesseract-ocr-7.0.0' -File |
+            Where-Object { $_.Name -match '^LICENSE-|\.LICENSE\.txt$' } | Sort-Object Name) {
+        "=== Vietnamese OCR / $($file.Name) ==="
+        Get-Content -LiteralPath $file.FullName -Raw
+        ''
+    }
+    ($content + $vendorNotices + $scannerNotices + $ocrNotices + $hashNotices + $dnsNotice + $signingNotice) | Set-Content -LiteralPath $notices -Encoding utf8
 
     $archive = "dist/SyncVoice-$Version-$Target.zip"
-    $files = @($package, $notices, 'LICENSE', 'README.md', 'docs')
-    if ($goOS -eq 'darwin') {
-        $env:GOOS = $hostOS
-        $env:GOARCH = $hostArch
-        & $Go run ./scripts/package-macos.go $archive @files
-    } else {
-        Compress-Archive -LiteralPath $files -DestinationPath $archive -Force
+    # Stage the public guides separately so local drafts stay out of the ZIP.
+    $stagingRoot = (New-Item -ItemType Directory -Path '.build/package-docs' -Force).FullName
+    $staging = New-Item -ItemType Directory -Path (Join-Path $stagingRoot ([Guid]::NewGuid().ToString('N')))
+    try {
+        $documentation = @(
+            'README.en.md'
+            'advanced.md'
+            'demo.gif'
+            'images/phone-files.png'
+            'images/phone-text.png'
+            'images/windows-files.jpg'
+            'images/windows-pairing.jpg'
+        )
+        $documentation += @(Get-ChildItem -LiteralPath 'docs/releases' -File -Filter 'v*.md' |
+            ForEach-Object { "releases/$($_.Name)" })
+        $packagedDocs = Join-Path $staging.FullName 'docs'
+        foreach ($relative in $documentation) {
+            $destination = Join-Path $packagedDocs $relative
+            New-Item -ItemType Directory -Path (Split-Path -Parent $destination) -Force | Out-Null
+            Copy-Item -LiteralPath (Join-Path 'docs' $relative) -Destination $destination
+        }
+        $files = @($package, $notices, 'LICENSE', 'README.md', $packagedDocs)
+        if ($goOS -eq 'darwin') {
+            $env:GOOS = $hostOS
+            $env:GOARCH = $hostArch
+            & $Go run ./scripts/package-macos.go $archive @files
+        } else {
+            Compress-Archive -LiteralPath $files -DestinationPath $archive -Force
+        }
+    } finally {
+        $resolved = (Resolve-Path -LiteralPath $staging.FullName).ProviderPath
+        if ((Split-Path -Parent $resolved) -eq $stagingRoot) {
+            Remove-Item -LiteralPath $resolved -Recurse -Force
+        }
     }
     $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
     "$hash  $(Split-Path -Leaf $archive)" | Set-Content -LiteralPath "$archive.sha256" -Encoding ascii

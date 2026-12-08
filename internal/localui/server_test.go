@@ -105,7 +105,9 @@ func TestRenameRequiresTheDesktopTokenAndCurrentReceiver(t *testing.T) {
 	pairing, _ := phone.NewPairing()
 	base, code, _ := strings.Cut(pairing, "#")
 	body := fmt.Sprintf(`{"code":%q,"token":%q}`, code, strings.Repeat("A", 32))
-	res, err := http.Post(base+"api/pair", "application/json", strings.NewReader(body))
+	client := &http.Client{Transport: &http.Transport{}}
+	defer client.CloseIdleConnections()
+	res, err := client.Post(base+"api/pair", "application/json", strings.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}

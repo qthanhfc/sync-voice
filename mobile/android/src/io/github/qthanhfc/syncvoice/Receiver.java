@@ -9,12 +9,14 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.InetAddress;
 import java.net.Proxy;
 import java.net.URI;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import javax.net.ssl.HttpsURLConnection;
 
 final class Receiver {
     static final ExecutorService NETWORK = Executors.newSingleThreadExecutor();
@@ -37,16 +39,18 @@ final class Receiver {
     static Receiver fromLink(String link) {
         try {
             URI uri = URI.create(link.trim());
+            String scheme = uri.getScheme();
             String host = uri.getHost();
             int port = uri.getPort();
             String token = uri.getRawFragment();
-            if (!"http".equals(uri.getScheme()) || host == null || !isPrivateIPv4(host)
+            if (!"http".equals(scheme) && !"https".equals(scheme)) return null;
+            if (host == null || !(isPrivateIPv4(host) || ("https".equals(scheme) && isDNSName(host)))
                     || port < 1 || port > 65535 || !"/".equals(uri.getRawPath())
                     || uri.getRawQuery() != null || uri.getRawUserInfo() != null
                     || token == null || !token.matches("svs_[A-Za-z0-9_-]{32}")) {
                 return null;
             }
-            return new Receiver(new URL("http", host, port, "/api/share"), token);
+            return new Receiver(new URL(scheme, host, port, "/api/share"), token);
         } catch (IllegalArgumentException | IOException ignored) {
             return null;
         }
@@ -65,6 +69,11 @@ final class Receiver {
                 || (octets[0] == 172 && octets[1] >= 16 && octets[1] <= 31);
     }
 
+    private static boolean isDNSName(String host) {
+        return host.length() <= 253 && host.matches(
+                "(?i)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?");
+    }
+
     Response check() throws IOException, JSONException {
         return request(null);
     }
@@ -80,6 +89,13 @@ final class Receiver {
     private Response request(JSONObject payload) throws IOException, JSONException {
         HttpURLConnection connection = (HttpURLConnection) endpoint.openConnection(Proxy.NO_PROXY);
         try {
+            if (connection instanceof HttpsURLConnection && !isPrivateIPv4(endpoint.getHost())) {
+                for (InetAddress address : InetAddress.getAllByName(endpoint.getHost())) {
+                    if (!isPrivateIPv4(address.getHostAddress())) throw new IOException("PC is outside the private network");
+                }
+                HttpsURLConnection secure = (HttpsURLConnection) connection;
+                secure.setSSLSocketFactory(new PrivateNetworkTLS(secure.getSSLSocketFactory()));
+            }
             connection.setInstanceFollowRedirects(false);
             connection.setUseCaches(false);
             connection.setConnectTimeout(5000);
