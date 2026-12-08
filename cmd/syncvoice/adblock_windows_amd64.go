@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/lxn/walk"
@@ -13,24 +14,29 @@ import (
 
 func (d *desktop) adBlockSettings(owner walk.Form) {
 	var dialog *walk.Dialog
-	var status *walk.Label
-	var enable, pause, save, closeButton *walk.PushButton
+	var status, blocked *walk.Label
+	var enable, retry, pause, save, closeButton *walk.PushButton
 	var allowlist *walk.TextEdit
 	busy := false
 	render := func() {
+		state := d.dnsFilter.State()
+		changing := busy || state.Changing
 		closeButton.SetEnabled(!busy)
-		enable.SetEnabled(!busy)
-		save.SetEnabled(!busy)
-		if busy {
+		enable.SetEnabled(!changing)
+		save.SetEnabled(!changing)
+		retry.SetEnabled(!changing)
+		retry.SetVisible(state.Automatic && !state.On && state.Problem != nil && !state.WaitingForNetwork)
+		blocked.SetVisible(state.On && !state.NeedsReset && !changing)
+		blocked.SetText(fmt.Sprintf(d.text("Đã chặn %d truy vấn quảng cáo trong phiên này.", "Blocked %d advertising requests in this session."), state.BlockedQueries))
+		if changing {
 			status.SetText(d.text("Đang cập nhật DNS của Windows…", "Updating Windows DNS…"))
 			pause.SetEnabled(false)
 			return
 		}
-		state := d.dnsFilter.State()
 		pause.SetEnabled(state.On && !state.NeedsReset)
 		pause.SetText(d.text("Tạm dừng 15 phút", "Pause for 15 minutes"))
 		enable.SetText(d.text("Bật", "Turn on"))
-		if state.On {
+		if state.Automatic || state.On {
 			enable.SetText(d.text("Tắt", "Turn off"))
 		}
 		switch {
@@ -42,6 +48,12 @@ func (d *desktop) adBlockSettings(owner walk.Form) {
 			status.SetText(d.text("Tạm dừng đến ", "Paused until ") + state.Paused.Local().Format("15:04"))
 		case state.On:
 			status.SetText(d.text("Đang chặn quảng cáo qua DNS", "DNS ad blocking is on"))
+		case state.Automatic && (state.WaitingForNetwork || state.Problem == nil):
+			status.SetText(d.text("Đang chờ mạng để tự bật bộ lọc.", "Waiting for the network to start filtering."))
+		case state.Automatic && errors.Is(state.Problem, windows.ERROR_CANCELLED):
+			status.SetText(d.text("Hãy cho phép đổi DNS khi Windows hỏi.", "Allow the DNS change when Windows asks."))
+		case state.Automatic:
+			status.SetText(d.text("Tự bật chưa thành công. Chọn Thử bật lại.", "Automatic startup failed. Choose Retry."))
 		default:
 			status.SetText(d.text("Chặn quảng cáo đang tắt", "DNS ad blocking is off"))
 		}
@@ -65,7 +77,8 @@ func (d *desktop) adBlockSettings(owner walk.Form) {
 		}()
 	}
 	actionButton := declarative.PushButton{AssignTo: &enable, OnClicked: func() {
-		if d.dnsFilter.State().On {
+		state := d.dnsFilter.State()
+		if state.Automatic || state.On {
 			run(d.dnsFilter.Disable)
 		} else {
 			run(d.dnsFilter.Enable)
@@ -76,16 +89,20 @@ func (d *desktop) adBlockSettings(owner walk.Form) {
 		MinSize: declarative.Size{Width: 430}, CancelButton: &closeButton, Layout: declarative.VBox{},
 		Children: []declarative.Widget{
 			declarative.Label{AssignTo: &status, Font: declarative.Font{Bold: true}},
+			declarative.Label{AssignTo: &blocked},
 			declarative.Composite{Layout: declarative.HBox{MarginsZero: true}, Children: []declarative.Widget{
 				actionButton,
+				declarative.PushButton{AssignTo: &retry, Text: d.text("Thử bật lại", "Retry"), OnClicked: func() { run(d.dnsFilter.Enable) }},
 				declarative.PushButton{AssignTo: &pause, OnClicked: func() {
 					d.dnsFilter.TogglePause()
 					render()
 				}},
 				declarative.HSpacer{},
 			}},
-			declarative.Label{Text: d.text("Danh sách cho phép", "Allowlist"), Font: declarative.Font{Bold: true}},
-			declarative.Label{Text: d.text("Nhập một tên miền mỗi dòng, ví dụ example.com.", "Enter one domain per line, such as example.com.")},
+			declarative.TextLabel{Text: d.text("SyncVoice tự lọc tên miền quảng cáo khi bạn mở trang. Bấm Tắt để ghi nhớ lựa chọn cho lần sau.",
+				"SyncVoice checks ad domains as you open pages. Choose Turn off to keep blocking off the next time you open SyncVoice.")},
+			declarative.Label{Text: d.text("Danh sách cho phép (tùy chọn)", "Allowlist (optional)"), Font: declarative.Font{Bold: true}},
+			declarative.Label{Text: d.text("Nhập một tên miền cần cho phép mỗi dòng.", "Enter one domain to allow per line.")},
 			declarative.TextEdit{AssignTo: &allowlist, Text: d.dnsFilter.Allowlist(), VScroll: true,
 				MaxLength: adblock.MaxAllowlistBytes, MinSize: declarative.Size{Height: 135}, StretchFactor: 1},
 			declarative.Composite{Layout: declarative.HBox{MarginsZero: true}, Children: []declarative.Widget{

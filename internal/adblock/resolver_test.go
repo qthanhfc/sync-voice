@@ -68,6 +68,9 @@ func TestLocalDNSBlocksAllowsAndPauses(t *testing.T) {
 	query(advertising, "tcp", dns.RcodeSuccess)
 	r.setPolicy([]string{"notdoubleclick.net"}, time.Now().Add(-time.Second))
 	query(advertising, "udp", dns.RcodeNameError)
+	if count := r.blockedQueries.Load(); count != 4 {
+		t.Fatalf("blocked %d advertising queries, want 4", count)
+	}
 }
 
 func TestAllowlistInput(t *testing.T) {

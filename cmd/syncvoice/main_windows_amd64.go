@@ -187,6 +187,7 @@ func run(background bool) error {
 	app.checkForUpdates(ctx)
 	go app.watchDeliveries(ctx)
 	go app.watchRememberedNetworks(ctx)
+	go app.dnsFilter.WatchAutomatic(ctx, uintptr(app.window.Handle()))
 	app.window.Run()
 	return nil
 }
@@ -284,11 +285,19 @@ func (d *desktop) setupTray(icon *walk.Icon) error {
 	d.rememberedAction.Triggered().Attach(func() { d.manageRememberedPhones(d.window) })
 	d.exitAction = walk.NewAction()
 	d.exitAction.Triggered().Attach(func() {
-		if err := d.dnsFilter.Disable(uintptr(d.window.Handle())); err != nil {
-			walk.MsgBox(d.window, "SyncVoice", d.text("Chưa khôi phục được DNS cũ.\n", "The previous DNS settings could not be restored.\n")+err.Error(), walk.MsgBoxIconWarning)
-			return
-		}
-		walk.App().Exit(0)
+		d.exitAction.SetEnabled(false)
+		owner := uintptr(d.window.Handle())
+		go func() {
+			err := d.dnsFilter.Shutdown(owner)
+			d.onUI(func() {
+				if err != nil {
+					d.exitAction.SetEnabled(true)
+					walk.MsgBox(d.window, "SyncVoice", d.text("Chưa khôi phục được DNS cũ.\n", "The previous DNS settings could not be restored.\n")+err.Error(), walk.MsgBoxIconWarning)
+					return
+				}
+				walk.App().Exit(0)
+			})
+		}()
 	})
 	for _, action := range []*walk.Action{d.pairAction, d.renameAction, d.stopAction, d.rememberedAction, d.imageFolderAction, d.fileLocationAction, d.mediaAppsAction, d.dnsFilterAction, d.startMenuAction, d.startupAction, d.exitAction} {
 		if err := d.tray.ContextMenu().Actions().Add(action); err != nil {

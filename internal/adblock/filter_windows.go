@@ -7,6 +7,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -16,32 +18,59 @@ import (
 )
 
 type WindowsFilter struct {
-	mu       sync.Mutex
-	path     string
-	allowed  []string
-	loadErr  error
-	resolver *resolver
-	listener *dnsListeners
-	guard    *guard
-	until    time.Time
-	timer    *time.Timer
+	operation sync.Mutex
+	mu        sync.Mutex
+
+	path          string
+	automaticPath string
+	configErr     error
+	automatic     bool
+	allowed       []string
+	loadErr       error
+	changing      bool
+	closed        bool
+	problem       error
+	resolver      *resolver
+	listener      *dnsListeners
+	guard         *guard
+	until         time.Time
+	timer         *time.Timer
 }
 
 type WindowsState struct {
-	On         bool
-	Paused     time.Time
-	NeedsReset bool
+	Automatic         bool
+	Changing          bool
+	On                bool
+	Paused            time.Time
+	NeedsReset        bool
+	WaitingForNetwork bool
+	Problem           error
+	BlockedQueries    uint64
 }
 
 func OpenWindowsFilter() *WindowsFilter {
 	filter := new(WindowsFilter)
 	root, err := os.UserConfigDir()
 	if err != nil {
-		filter.loadErr = err
+		filter.configErr, filter.problem = err, err
 		return filter
 	}
-	filter.path = filepath.Join(root, "SyncVoice", "dns-allowlist.txt")
+	dir := filepath.Join(root, "SyncVoice")
+	filter.path = filepath.Join(dir, "dns-allowlist.txt")
+	filter.automaticPath = filepath.Join(dir, "dns-automatic.txt")
 	filter.allowed, filter.loadErr = readAllowlist(filter.path)
+	saved, err := os.ReadFile(filter.automaticPath)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		filter.automatic = true
+	case err == nil:
+		filter.automatic, err = strconv.ParseBool(strings.TrimSpace(string(saved)))
+		if err != nil {
+			filter.problem = errors.New("invalid saved DNS startup setting")
+		}
+	default:
+		filter.problem = fmt.Errorf("read DNS startup setting: %w", err)
+	}
 	return filter
 }
 
@@ -74,26 +103,10 @@ func (f *WindowsFilter) SaveAllowlist(text string) error {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.path == "" {
-		return f.loadErr
+	if f.configErr != nil {
+		return f.configErr
 	}
-	dir := filepath.Dir(f.path)
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return err
-	}
-	file, err := os.CreateTemp(dir, ".dns-allowlist-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(file.Name())
-	_, err = io.WriteString(file, strings.Join(allowed, "\n"))
-	if closeErr := file.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return err
-	}
-	if err := os.Rename(file.Name(), f.path); err != nil {
+	if err := saveDNSSetting(f.path, strings.Join(allowed, "\n")); err != nil {
 		return err
 	}
 	f.allowed, f.loadErr = allowed, nil
@@ -101,12 +114,36 @@ func (f *WindowsFilter) SaveAllowlist(text string) error {
 	return nil
 }
 
+func saveDNSSetting(path, value string) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	file, err := os.CreateTemp(dir, ".dns-setting-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	_, err = io.WriteString(file, value)
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(file.Name(), path)
+}
+
 func (f *WindowsFilter) State() WindowsState {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	state := WindowsState{On: f.guard != nil}
+	state := WindowsState{
+		Automatic: f.automatic, Changing: f.changing, On: f.guard != nil,
+		WaitingForNetwork: errors.Is(f.problem, errDNSNetwork), Problem: f.problem,
+	}
 	if state.On {
 		state.NeedsReset = f.guard.stopped()
+		state.BlockedQueries = f.resolver.blockedQueries.Load()
 		if time.Now().Before(f.until) {
 			state.Paused = f.until
 		}
@@ -114,18 +151,69 @@ func (f *WindowsFilter) State() WindowsState {
 	return state
 }
 
+// WatchAutomatic retries when the network is still coming up. A refused
+// elevation or other setup error waits for an explicit retry in the dialog.
+func (f *WindowsFilter) WatchAutomatic(ctx context.Context, owner uintptr) {
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		_ = f.enable(ctx, owner, false)
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
 func (f *WindowsFilter) Enable(owner uintptr) error {
+	return f.enable(context.Background(), owner, true)
+}
+
+func (f *WindowsFilter) enable(ctx context.Context, owner uintptr, manual bool) error {
+	f.operation.Lock()
+	defer f.operation.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.guard != nil {
+	if f.closed || f.guard != nil {
+		f.mu.Unlock()
 		return nil
 	}
-	if f.loadErr != nil {
-		return fmt.Errorf("load saved DNS allowlist: %w", f.loadErr)
+	canRetry := f.problem == nil || errors.Is(f.problem, errDNSNetwork)
+	if !manual && (!f.automatic || !canRetry) {
+		f.mu.Unlock()
+		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 14*time.Second)
-	defer cancel()
-	entries, err := inspectDNS(ctx)
+	if manual {
+		if err := f.saveAutomatic(true); err != nil {
+			f.mu.Unlock()
+			return err
+		}
+		f.automatic = true
+	}
+	if f.loadErr != nil {
+		err := fmt.Errorf("load saved DNS allowlist: %w", f.loadErr)
+		f.problem = err
+		f.mu.Unlock()
+		return err
+	}
+	f.changing = true
+	allowed := slices.Clone(f.allowed)
+	f.mu.Unlock()
+
+	err := f.activate(ctx, owner, allowed)
+	f.mu.Lock()
+	f.changing, f.problem = false, err
+	f.mu.Unlock()
+	return err
+}
+
+func (f *WindowsFilter) activate(ctx context.Context, owner uintptr, allowed []string) error {
+	inspectCtx, cancel := context.WithTimeout(ctx, 14*time.Second)
+	entries, err := inspectDNS(inspectCtx)
+	cancel()
 	if err != nil {
 		return err
 	}
@@ -133,11 +221,14 @@ func (f *WindowsFilter) Enable(owner uintptr) error {
 	if err != nil {
 		return err
 	}
-	r := newResolver(plan.upstreams, f.allowed)
+	r := newResolver(plan.upstreams, allowed)
 	probe := new(dns.Msg)
 	probe.SetQuestion("example.com.", dns.TypeA)
 	if response := r.forward(probe, "udp"); response == nil || response.Rcode != dns.RcodeSuccess {
-		return errors.New("the existing DNS servers did not answer the connectivity check")
+		return fmt.Errorf("%w: the existing DNS servers did not answer the connectivity check", errDNSNetwork)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	listener, err := listenLocal(r, plan.loopbacks...)
 	if err != nil {
@@ -148,7 +239,10 @@ func (f *WindowsFilter) Enable(owner uintptr) error {
 		listener.close()
 		return err
 	}
+	f.mu.Lock()
+	r.setPolicy(f.allowed, time.Time{})
 	f.resolver, f.listener, f.guard = r, listener, worker
+	f.mu.Unlock()
 	if err := worker.awaitReady(); err != nil {
 		restoreErr := worker.restore()
 		if restoreErr == nil || errors.Is(restoreErr, errGuardBusy) ||
@@ -161,49 +255,93 @@ func (f *WindowsFilter) Enable(owner uintptr) error {
 }
 
 func (f *WindowsFilter) Disable(owner uintptr) error {
+	return f.stop(owner, false)
+}
+
+// Shutdown restores Windows DNS without changing the user's startup setting.
+func (f *WindowsFilter) Shutdown(owner uintptr) error {
+	return f.stop(owner, true)
+}
+
+func (f *WindowsFilter) stop(owner uintptr, quitting bool) error {
+	f.operation.Lock()
+	defer f.operation.Unlock()
 	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.guard == nil {
+	if f.closed {
+		f.mu.Unlock()
 		return nil
 	}
-	if err := f.guard.restore(); err != nil {
-		if !f.guard.stopped() {
-			return err
-		}
-		if err := recoverDNS(owner); err != nil {
-			return err
-		}
+	var preferenceErr error
+	if !quitting {
+		f.automatic, f.problem = false, nil
+		preferenceErr = f.saveAutomatic(false)
 	}
-	f.closeListener()
+	worker := f.guard
+	if worker == nil {
+		f.closed = quitting
+		f.mu.Unlock()
+		return preferenceErr
+	}
+	f.changing = true
+	f.mu.Unlock()
+
+	restoreErr := worker.restore()
+	if restoreErr != nil && worker.stopped() {
+		restoreErr = recoverDNS(owner)
+	}
+	if restoreErr == nil {
+		f.closeListener()
+	}
+	f.mu.Lock()
+	f.changing = false
+	f.closed = quitting && restoreErr == nil
+	f.mu.Unlock()
+	return errors.Join(preferenceErr, restoreErr)
+}
+
+func (f *WindowsFilter) saveAutomatic(automatic bool) error {
+	if f.configErr != nil {
+		return f.configErr
+	}
+	if err := saveDNSSetting(f.automaticPath, strconv.FormatBool(automatic)+"\n"); err != nil {
+		return fmt.Errorf("save DNS startup setting: %w", err)
+	}
 	return nil
 }
 
 // Close lets the elevated guard restore DNS on exit without opening a second
 // UAC prompt. A failure leaves the startup restore task available.
 func (f *WindowsFilter) Close() {
+	f.operation.Lock()
+	defer f.operation.Unlock()
 	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.guard != nil {
-		_ = f.guard.restore()
+	f.closed = true
+	worker := f.guard
+	f.mu.Unlock()
+	if worker != nil {
+		_ = worker.restore()
 		f.closeListener()
 	}
 }
 
 func (f *WindowsFilter) closeListener() {
+	f.mu.Lock()
 	if f.timer != nil {
 		f.timer.Stop()
 		f.timer = nil
 	}
-	f.listener.close()
-	f.guard.close()
-	f.guard, f.listener, f.resolver = nil, nil, nil
+	listener, worker := f.listener, f.guard
+	f.listener, f.guard, f.resolver = nil, nil, nil
 	f.until = time.Time{}
+	f.mu.Unlock()
+	listener.close()
+	worker.close()
 }
 
 func (f *WindowsFilter) TogglePause() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.guard == nil || f.guard.stopped() {
+	if f.changing || f.guard == nil || f.guard.stopped() {
 		return
 	}
 	if f.timer != nil {

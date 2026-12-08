@@ -4,7 +4,7 @@
 
 SyncVoice puts text you type or dictate on your phone into the field you are using on your computer. On Windows, you can also send photos and documents both ways, scan several pages into one PDF, and use your phone to control the mouse or volume.
 
-This guide and its screenshots use SyncVoice **v0.8.2**. [Download the Windows ZIP](https://github.com/qthanhfc/sync-voice/releases/download/v0.8.2/SyncVoice-v0.8.2-windows-x64.zip) · [See downloads for other platforms](https://github.com/qthanhfc/sync-voice/releases/tag/v0.8.2)
+This guide applies to SyncVoice **v0.8.3**. [Download the Windows ZIP](https://github.com/qthanhfc/sync-voice/releases/download/v0.8.3/SyncVoice-v0.8.3-windows-x64.zip) · [See downloads for other platforms](https://github.com/qthanhfc/sync-voice/releases/tag/v0.8.3)
 
 ## Get started on Windows
 
@@ -16,6 +16,8 @@ You need a Windows 10 or 11 computer with an x64 processor and a phone with a ca
 4. Open the phone's **Camera**, point it at the QR code in SyncVoice, and tap the link. Open it in Safari on iPhone. When you see **Connected**, you are ready.
 
 If Windows asks for network access, choose **Private networks** for a network you trust. If the code expires, click **Create new code** on your computer and scan it again.
+
+Windows may also ask permission to change DNS when SyncVoice starts the ad filter. [Manage ad blocking](#block-ads-on-windows)
 
 ![SyncVoice pairing window on Windows, with the QR code in the center and the button to generate a new one below](images/windows-pairing.jpg)
 
@@ -80,9 +82,15 @@ On Windows, click **Received**, select the file, and choose **Open**, **Copy**, 
 
 ## Block ads on Windows
 
-Right-click the SyncVoice icon near the clock and choose **Block ads… → Turn on**. If a site stops working, try **Pause for 15 minutes**. To allow that site, enter its domain in **Allowlist**, one per line, and choose **Save allowlist**. Choose **Turn off** to restore the previous Windows DNS settings.
+By default, the filter starts when you open SyncVoice and the network is ready. Choose **Yes** if Windows asks permission to change DNS. Browse as usual and SyncVoice will filter known advertising domains as pages load.
 
-The filter blocks known advertising domains. Some ads that use the same source as the video can still appear, including on YouTube.
+Right-click the SyncVoice icon near the clock and choose **Block ads…** to see its status. If you dismissed the Windows permission prompt, choose **Retry**.
+
+- **Turn off** restores the original Windows DNS settings and keeps the filter off when you reopen SyncVoice. Choose **Turn on** to resume automatic startup.
+- **Pause for 15 minutes** lets you try a site that is having trouble. The filter resumes automatically after 15 minutes. Choose **Resume blocking** to resume sooner.
+- Use the **Allowlist** for exceptions. Enter one domain per line, such as `example.com`, and choose **Save allowlist**.
+
+SyncVoice shows how many advertising queries it has blocked in the session. Ads that use the same domain as the video can still appear, including on YouTube.
 
 ## If something does not work
 
@@ -104,5 +112,5 @@ On **macOS 13 or later**, choose the Apple Silicon or Intel archive, extract it,
 
 - [Dictionary, automatic translation, and sharing text from other apps](advanced.md#optional-workflows)
 - [Build the desktop app, Android APK, or a release package](advanced.md#build-from-source)
-- [v0.8.2 release notes](releases/v0.8.2.md)
+- [v0.8.3 release notes](releases/v0.8.3.md)
 - [MIT license](../LICENSE)

@@ -28,10 +28,11 @@ type filterPolicy struct {
 }
 
 type resolver struct {
-	blocked   domainSet
-	upstreams []string
-	policy    atomic.Pointer[filterPolicy]
-	inFlight  chan struct{}
+	blocked        domainSet
+	upstreams      []string
+	policy         atomic.Pointer[filterPolicy]
+	inFlight       chan struct{}
+	blockedQueries atomic.Uint64
 }
 
 func newResolver(upstreams []string, allowed []string) *resolver {
@@ -130,7 +131,7 @@ func (r *resolver) ServeDNS(w dns.ResponseWriter, request *dns.Msg) {
 	policy := r.policy.Load()
 	filter := !time.Now().Before(policy.pauseUntil) && !policy.allowed.includes(name)
 	if filter && r.blocked.includes(name) {
-		reply(w, request, dns.RcodeNameError)
+		r.blockQuery(w, request)
 		return
 	}
 	select {
@@ -154,13 +155,18 @@ func (r *resolver) ServeDNS(w dns.ResponseWriter, request *dns.Msg) {
 			if alias, ok := record.(*dns.CNAME); ok {
 				target := strings.ToLower(strings.TrimSuffix(alias.Target, "."))
 				if r.blocked.includes(target) && !policy.allowed.includes(target) {
-					reply(w, request, dns.RcodeNameError)
+					r.blockQuery(w, request)
 					return
 				}
 			}
 		}
 	}
 	_ = w.WriteMsg(response)
+}
+
+func (r *resolver) blockQuery(w dns.ResponseWriter, request *dns.Msg) {
+	r.blockedQueries.Add(1)
+	reply(w, request, dns.RcodeNameError)
 }
 
 func (r *resolver) forward(request *dns.Msg, network string) *dns.Msg {

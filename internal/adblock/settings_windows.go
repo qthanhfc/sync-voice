@@ -111,7 +111,7 @@ func preparePlan(entries []adapterDNS) (dnsPlan, error) {
 		}
 	}
 	if len(plan.entries) == 0 {
-		return dnsPlan{}, errors.New("no active network with an existing Windows DNS server")
+		return dnsPlan{}, errDNSNetwork
 	}
 	return plan, nil
 }
@@ -210,10 +210,11 @@ func (g *guard) close() {
 }
 
 var (
-	errGuardBusy = errors.New("another SyncVoice DNS session is running")
-	errPending   = errors.New("a previous DNS snapshot still needs to be restored")
-	errApply     = errors.New("Windows rejected the DNS changes or its network settings changed")
-	errRestore   = errors.New("Windows could not restore all previous DNS settings")
+	errDNSNetwork = errors.New("no reachable Windows DNS server yet")
+	errGuardBusy  = errors.New("another SyncVoice DNS session is running")
+	errPending    = errors.New("a previous DNS snapshot still needs to be restored")
+	errApply      = errors.New("Windows rejected the DNS changes or its network settings changed")
+	errRestore    = errors.New("Windows could not restore all previous DNS settings")
 )
 
 func guardResult(process windows.Handle) error {

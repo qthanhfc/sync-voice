@@ -71,10 +71,10 @@ cd SyncVoice
 From the repository directory, run the script with the version label you want in the app.
 
 ```powershell
-pwsh -File scripts/build.ps1 -Version v0.8.2
+pwsh -File scripts/build.ps1 -Version v0.8.3
 ```
 
-The script prints the path to `dist/v0.8.2/SyncVoice.exe` and builds `SyncVoice-v0.8.2-windows-x64.zip` with a SHA-256 checksum. The version label identifies the build. The source comes from your current checkout.
+The script prints the path to `dist/v0.8.3/SyncVoice.exe` and builds `SyncVoice-v0.8.3-windows-x64.zip` with a SHA-256 checksum. The version label identifies the build. The source comes from your current checkout.
 
 ### Build on macOS or Linux
 

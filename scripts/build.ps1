@@ -1,6 +1,6 @@
 param(
     [ValidatePattern('^v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$')]
-    [string]$Version = 'v0.8.2',
+    [string]$Version = 'v0.8.3',
     [ValidateSet('windows-x64', 'macos-x64', 'macos-arm64', 'linux-x64', 'linux-arm64')]
     [string]$Target = 'windows-x64',
     [ValidatePattern('^[0-9a-fA-F]{40}$')]

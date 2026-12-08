@@ -4,7 +4,7 @@
 
 SyncVoice đưa chữ bạn gõ hoặc đọc trên điện thoại vào ô đang soạn trên máy tính. Trên Windows, bạn còn có thể gửi ảnh và tài liệu hai chiều, quét nhiều trang thành PDF, hoặc dùng điện thoại để điều khiển chuột và âm lượng.
 
-Hướng dẫn và ảnh minh họa dùng SyncVoice **v0.8.2**. [Tải ZIP cho Windows](https://github.com/qthanhfc/sync-voice/releases/download/v0.8.2/SyncVoice-v0.8.2-windows-x64.zip) · [Xem các gói tải khác](https://github.com/qthanhfc/sync-voice/releases/tag/v0.8.2)
+Hướng dẫn này áp dụng cho SyncVoice **v0.8.3**. [Tải ZIP cho Windows](https://github.com/qthanhfc/sync-voice/releases/download/v0.8.3/SyncVoice-v0.8.3-windows-x64.zip) · [Xem các gói tải khác](https://github.com/qthanhfc/sync-voice/releases/tag/v0.8.3)
 
 ## Bắt đầu trên Windows
 
@@ -16,6 +16,8 @@ Bạn cần một máy Windows 10 hoặc 11 dùng bộ xử lý x64 và một đ
 4. Mở **Camera** trên điện thoại, hướng vào mã QR trong cửa sổ SyncVoice rồi chạm vào liên kết hiện ra. Trên iPhone, mở liên kết trong Safari. Khi thấy **Đã kết nối**, bạn có thể bắt đầu.
 
 Nếu Windows hỏi quyền truy cập mạng, chọn **Mạng riêng** cho mạng bạn tin cậy. Nếu QR hết hạn, bấm **Tạo mã mới** trên PC rồi quét lại.
+
+Windows cũng có thể hỏi quyền đổi DNS khi SyncVoice tự bật bộ lọc quảng cáo. [Cách bật và tắt bộ lọc](#chặn-quảng-cáo-trên-windows)
 
 ![Cửa sổ ghép đôi SyncVoice trên Windows, với mã QR ở giữa và nút Tạo mã mới ở dưới](docs/images/windows-pairing.jpg)
 
@@ -80,9 +82,15 @@ Trên PC, mở **Đã nhận**, bấm vào tên tệp rồi chọn **Mở**, **S
 
 ## Chặn quảng cáo trên Windows
 
-Nhấp phải biểu tượng SyncVoice cạnh đồng hồ, chọn **Chặn quảng cáo… → Bật**. Nếu một trang gặp lỗi, thử **Tạm dừng 15 phút**. Để cho phép trang đó, thêm địa chỉ tên miền vào **Danh sách cho phép**, mỗi dòng một tên miền, rồi bấm **Lưu danh sách**. Chọn **Tắt** để Windows dùng lại cấu hình DNS trước đó.
+Mặc định, bộ lọc tự bật khi bạn mở SyncVoice và máy đã có mạng. Nếu Windows hiện hộp xác nhận quyền đổi DNS, chọn **Có** (*Yes*). Sau đó, cứ mở trang như bình thường. SyncVoice tự lọc các tên miền quảng cáo đã biết khi trang tải.
 
-Bộ lọc chặn các tên miền quảng cáo đã biết. Một số quảng cáo phát cùng nguồn với video, như trên YouTube, vẫn có thể xuất hiện.
+Nhấp phải biểu tượng SyncVoice cạnh đồng hồ và chọn **Chặn quảng cáo…** để xem trạng thái. Nếu bạn đã bỏ qua hộp xác nhận quyền, bấm **Thử bật lại**.
+
+- **Tắt** khôi phục DNS ban đầu của Windows và giữ bộ lọc ở trạng thái tắt cả khi mở lại SyncVoice. Chọn **Bật** khi bạn muốn dùng lại chế độ tự bật.
+- **Tạm dừng 15 phút** giúp bạn thử một trang đang gặp lỗi. Bộ lọc tự tiếp tục sau 15 phút. Bạn cũng có thể bấm **Tiếp tục chặn** sớm hơn.
+- **Danh sách cho phép** dùng cho ngoại lệ. Nhập mỗi tên miền trên một dòng, chẳng hạn `example.com`, rồi bấm **Lưu danh sách**.
+
+SyncVoice hiển thị số truy vấn quảng cáo đã chặn trong phiên. Một số quảng cáo dùng chung tên miền với nội dung video, như trên YouTube, vẫn có thể xuất hiện.
 
 ## Khi gặp lỗi
 
@@ -104,5 +112,5 @@ Trên **macOS 13 trở lên**, chọn gói cho Apple Silicon hoặc Intel, giả
 
 - [Cách dùng từ điển, dịch tự động và gửi chữ từ ứng dụng khác](docs/advanced.md#optional-workflows)
 - [Cách chạy từ mã nguồn, tạo APK và đóng gói](docs/advanced.md#build-from-source)
-- [Ghi chú phát hành v0.8.2](docs/releases/v0.8.2.md)
+- [Ghi chú phát hành v0.8.3](docs/releases/v0.8.3.md)
 - [Giấy phép MIT](LICENSE)
